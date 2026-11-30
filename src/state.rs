@@ -31,6 +31,10 @@ pub struct Saved {
     /// 줄 간격 배수
     pub line_gap: f32,
     pub tree_w: f32,
+    /// 현재 테마 번호와, ☀/🌙 버튼으로 오갈 다크·라이트 테마 번호
+    pub theme: u8,
+    pub dark_theme: u8,
+    pub light_theme: u8,
     pub outline_w: f32,
 }
 
@@ -51,6 +55,9 @@ impl Default for Saved {
             width_mode: 1,
             line_gap: 1.6,
             tree_w: 250.0,
+            theme: 0,
+            dark_theme: 0,
+            light_theme: 3,
             outline_w: 230.0,
         }
     }

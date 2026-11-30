@@ -63,6 +63,7 @@ pub struct App {
     ipc: Option<Receiver<Option<PathBuf>>>,
     tree_filter: String,
     content_h: f32,
+    doc_end: f32,
     fullscreen: bool,
 }
 
@@ -92,8 +93,8 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, saved: Saved, fonts_ok: bool, arg: Option<PathBuf>) -> Self {
         let ctx = &cc.egui_ctx;
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
-        style::apply(ctx, saved.dark);
-        let theme = Theme::new(saved.dark);
+        let theme = style::palette(saved.theme).clone();
+        style::apply(ctx, &theme);
         let mut app = App {
             saved,
             dirty_at: None,
@@ -120,6 +121,7 @@ impl App {
             ipc: crate::ipc::listen(ctx.clone()),
             tree_filter: String::new(),
             content_h: 0.0,
+            doc_end: 0.0,
             fullscreen: false,
         };
         match arg {
@@ -369,10 +371,17 @@ impl App {
         self.mark_dirty();
     }
 
-    fn set_dark(&mut self, ctx: &egui::Context, dark: bool) {
-        self.saved.dark = dark;
-        self.theme = Theme::new(dark);
-        style::apply(ctx, dark);
+    fn set_theme(&mut self, ctx: &egui::Context, idx: u8) {
+        let p = style::palette(idx).clone();
+        self.saved.theme = idx;
+        self.saved.dark = p.dark;
+        if p.dark {
+            self.saved.dark_theme = idx;
+        } else {
+            self.saved.light_theme = idx;
+        }
+        style::apply(ctx, &p);
+        self.theme = p;
         self.mark_dirty();
     }
 
@@ -618,7 +627,7 @@ impl App {
 
     fn top_bar(&mut self, ctx: &egui::Context) {
         let dark = self.saved.dark;
-        let frame = egui::Frame::new().fill(style::bar_fill(dark)).inner_margin(egui::Margin::symmetric(8, 5));
+        let frame = egui::Frame::new().fill(self.theme.bar).inner_margin(egui::Margin::symmetric(8, 6));
         egui::TopBottomPanel::top("bar").frame(frame).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 if Self::icon_btn(ui, "☰", self.saved.show_tree, "폴더 트리 보이기/숨기기 (Ctrl+B)").clicked() {
@@ -659,8 +668,10 @@ impl App {
                         self.mark_dirty();
                     }
                     self.settings_menu(ui, ctx);
-                    if Self::icon_btn(ui, if dark { "☀" } else { "🌙" }, false, if dark { "라이트 모드" } else { "다크 모드" }).clicked() {
-                        self.set_dark(ctx, !dark);
+                    let next = if dark { self.saved.light_theme } else { self.saved.dark_theme };
+                    let tip = format!("{} 테마로 전환", style::palette(next).name);
+                    if Self::icon_btn(ui, if dark { "☀" } else { "🌙" }, false, &tip).clicked() {
+                        self.set_theme(ctx, next);
                     }
                     if Self::icon_btn(ui, "⛶", self.fullscreen, "전체 화면 (F11)").clicked() {
                         self.toggle_fullscreen(ctx);
@@ -700,7 +711,26 @@ impl App {
 
     fn settings_menu(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.menu_button(egui::RichText::new("⚙").size(16.0), |ui| {
-            ui.set_min_width(230.0);
+            ui.set_min_width(250.0);
+            ui.label(egui::RichText::new("테마").small().weak());
+            for (i, t) in style::THEMES.iter().enumerate() {
+                let sel = self.saved.theme == i as u8;
+                let r = ui.horizontal(|ui| {
+                    // 색 견본: 배경 + 강조색
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(34.0, 20.0), egui::Sense::hover());
+                    ui.painter().rect(rect, 5.0, t.bg, egui::Stroke::new(1.0_f32, t.border), egui::StrokeKind::Inside);
+                    ui.painter().circle_filled(rect.center() + egui::vec2(-6.0, 0.0), 4.0, t.accent);
+                    ui.painter().circle_filled(rect.center() + egui::vec2(5.0, 0.0), 4.0, t.text);
+                    let label = format!("{}  ·  {}", t.name, if t.dark { "다크" } else { "라이트" });
+                    let r = ui.selectable_label(sel, egui::RichText::new(label).strong());
+                    ui.label(egui::RichText::new(t.desc).small().weak());
+                    r
+                });
+                if r.inner.clicked() {
+                    self.set_theme(ctx, i as u8);
+                }
+            }
+            ui.separator();
             ui.label(egui::RichText::new("글자 크기").small().weak());
             ui.horizontal(|ui| {
                 if ui.button("  가-  ").clicked() {
@@ -757,21 +787,20 @@ impl App {
     }
 
     fn status_bar(&mut self, ctx: &egui::Context) {
-        let dark = self.saved.dark;
-        let frame = egui::Frame::new().fill(style::bar_fill(dark)).inner_margin(egui::Margin::symmetric(10, 3));
+        let frame = egui::Frame::new().fill(self.theme.bar).inner_margin(egui::Margin::symmetric(10, 3));
         egui::TopBottomPanel::bottom("status").frame(frame).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.style_mut().override_text_style = Some(egui::TextStyle::Small);
                 let dim = self.theme.dim;
                 if let Some((s, _)) = &self.status {
-                    ui.label(egui::RichText::new(format!("●  {s}")).color(style::accent(dark)));
+                    ui.label(egui::RichText::new(format!("●  {s}")).color(self.theme.accent));
                 } else if let Some(f) = &self.file {
                     ui.label(egui::RichText::new("●  변경 감시 중").color(dim)).on_hover_text(f.path.to_string_lossy());
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if let Some(f) = &self.file {
-                        let max = (self.content_h - self.viewport_h).max(1.0);
-                        let pct = if self.content_h <= self.viewport_h + 1.0 { 100.0 } else { (self.last_offset / max * 100.0).clamp(0.0, 100.0) };
+                        let max = (self.doc_end - self.viewport_h).max(1.0);
+                        let pct = if self.doc_end <= self.viewport_h + 1.0 { 100.0 } else { (self.last_offset / max * 100.0).clamp(0.0, 100.0) };
                         ui.label(egui::RichText::new(format!("{pct:.0}%")).color(dim)).on_hover_text("읽은 위치");
                         ui.separator();
                         ui.label(egui::RichText::new(format!("{} 자", fmt_num(f.chars))).color(dim));
@@ -787,9 +816,8 @@ impl App {
         if !self.saved.show_tree {
             return;
         }
-        let dark = self.saved.dark;
         let mut clicked = None;
-        let frame = egui::Frame::new().fill(style::side_fill(dark)).inner_margin(egui::Margin::symmetric(8, 8));
+        let frame = egui::Frame::new().fill(self.theme.side).inner_margin(egui::Margin::symmetric(10, 10));
         let r = egui::SidePanel::left("tree").resizable(true).default_width(self.saved.tree_w).width_range(160.0..=600.0).frame(frame).show(ctx, |ui| {
             ui.style_mut().wrap_mode = Some(TextWrapMode::Truncate);
             match &self.vault {
@@ -844,13 +872,12 @@ impl App {
             return;
         }
         let Some(f) = &self.file else { return };
-        let dark = self.saved.dark;
-        let accent = style::accent(dark);
+        let accent = self.theme.accent;
         let cur_block = self.cur_anchor.as_ref().map(|a| a.block).unwrap_or(0);
         let cur_h = f.doc.headings.iter().rposition(|h| h.block <= cur_block);
         let min_level = f.doc.headings.iter().map(|h| h.level).min().unwrap_or(1);
         let mut jump = None;
-        let frame = egui::Frame::new().fill(style::side_fill(dark)).inner_margin(egui::Margin::symmetric(8, 8));
+        let frame = egui::Frame::new().fill(self.theme.side).inner_margin(egui::Margin::symmetric(10, 10));
         let r = egui::SidePanel::right("outline").resizable(true).default_width(self.saved.outline_w).width_range(160.0..=500.0).frame(frame).show(ctx, |ui| {
             ui.style_mut().wrap_mode = Some(TextWrapMode::Truncate);
             ui.label(egui::RichText::new("목차").strong());
@@ -1072,6 +1099,10 @@ impl App {
         let offset = out.state.offset.y;
         self.viewport_h = out.inner_rect.height();
         self.content_h = out.content_size.y;
+        self.doc_end = match (self.layout.tops.last(), self.layout.heights.last()) {
+            (Some(t), Some(h)) => t + h + size,
+            _ => 0.0,
+        };
         let ctx = ui.ctx().clone();
 
         let file = self.file.as_ref().unwrap();

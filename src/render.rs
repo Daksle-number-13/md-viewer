@@ -9,47 +9,8 @@ use eframe::egui::{
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-pub struct Theme {
-    pub text: Color32,
-    pub strong: Color32,
-    pub dim: Color32,
-    pub link: Color32,
-    pub code_fg: Color32,
-    pub code_bg: Color32,
-    pub bar: Color32,
-    pub hl: Color32,
-    pub hl_cur: Color32,
-}
-
-impl Theme {
-    pub fn new(dark: bool) -> Self {
-        if dark {
-            Theme {
-                text: Color32::from_rgb(214, 214, 218),
-                strong: Color32::from_rgb(240, 240, 244),
-                dim: Color32::from_rgb(150, 150, 158),
-                link: crate::style::ACCENT_DARK,
-                code_fg: Color32::from_rgb(235, 160, 130),
-                code_bg: Color32::from_rgb(40, 40, 44),
-                bar: crate::style::ACCENT_DARK,
-                hl: Color32::from_rgba_unmultiplied(200, 170, 40, 90),
-                hl_cur: Color32::from_rgb(220, 120, 20),
-            }
-        } else {
-            Theme {
-                text: Color32::from_rgb(40, 40, 46),
-                strong: Color32::from_rgb(15, 15, 20),
-                dim: Color32::from_rgb(110, 110, 120),
-                link: crate::style::ACCENT_LIGHT,
-                code_fg: Color32::from_rgb(180, 60, 50),
-                code_bg: Color32::from_rgb(242, 242, 246),
-                bar: crate::style::ACCENT_LIGHT,
-                hl: Color32::from_rgb(255, 235, 120),
-                hl_cur: Color32::from_rgb(255, 160, 50),
-            }
-        }
-    }
-}
+pub type Theme = crate::style::Palette;
+use crate::style::mix;
 
 /// 이미지 텍스처 캐시 (현재 문서에서 쓰는 것만 보관)
 #[derive(Default)]
@@ -104,20 +65,23 @@ pub fn block_ui(ui: &mut Ui, b: &Block, rc: &mut Rc, idx: usize) -> Option<Strin
     if b.quote == 0 {
         return inner(ui, b, rc, idx, rc.th.text);
     }
-    let step = rc.size * 0.9;
-    let w = ui.available_width();
-    let r = ui.horizontal_top(|ui| {
-        ui.add_space(b.quote as f32 * step);
-        ui.vertical(|ui| {
-            ui.set_width(w - b.quote as f32 * step - 8.0);
-            inner(ui, b, rc, idx, rc.th.dim)
-        })
-        .inner
-    });
+    // 인용문: 은은한 배경 상자 + 왼쪽 강조 막대 (중첩 깊이만큼 막대 추가)
+    let step = rc.size * 0.75;
+    let left = 14.0 + (b.quote - 1) as f32 * step;
+    let r = egui::Frame::new()
+        .fill(rc.th.quote_bg)
+        .corner_radius(egui::CornerRadius { nw: 0, sw: 0, ne: 8, se: 8 })
+        .inner_margin(egui::Margin { left: left as i8, right: 12, top: 6, bottom: 6 })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let col = mix(rc.th.text, rc.th.dim, 0.25);
+            inner(ui, b, rc, idx, col)
+        });
     let rect = r.response.rect;
     for q in 0..b.quote {
-        let x = rect.left() + q as f32 * step + 2.0;
-        ui.painter().vline(x, rect.y_range(), Stroke::new(3.0_f32, rc.th.bar));
+        let x = rect.left() + 1.5 + q as f32 * step;
+        let c = if q + 1 == b.quote { rc.th.accent } else { mix(rc.th.accent, rc.th.bg, 0.5) };
+        ui.painter().vline(x, rect.y_range(), Stroke::new(3.0_f32, c));
     }
     r.inner
 }
@@ -128,13 +92,27 @@ fn inner(ui: &mut Ui, b: &Block, rc: &mut Rc, idx: usize, color: Color32) -> Opt
     let width = ui.available_width();
     match &b.kind {
         Kind::Heading(l) => {
-            let f = [2.0, 1.6, 1.35, 1.15, 1.0, 0.9][(*l as usize).clamp(1, 6) - 1];
-            if *l <= 2 {
-                ui.add_space(size * 0.5);
-            }
-            let a = rich(ui, &b.spans, size * f, true, rc.th.strong, rc, &mut ord, width, Mode::Normal);
-            if *l <= 2 {
-                ui.add(egui::Separator::default().spacing(2.0));
+            let l = (*l as usize).clamp(1, 6);
+            let f = [2.15, 1.55, 1.25, 1.1, 1.0, 0.95][l - 1];
+            let col = match l {
+                3 => rc.th.accent2,
+                6 => rc.th.dim,
+                _ => rc.th.strong,
+            };
+            ui.add_space(size * [1.0, 0.9, 0.5, 0.3, 0.2, 0.2][l - 1]);
+            let a = rich(ui, &b.spans, size * f, true, col, rc, &mut ord, width, Mode::Normal);
+            match l {
+                1 => {
+                    // H1: 짧은 강조색 막대
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(width, size * 0.5), egui::Sense::hover());
+                    let bar = egui::Rect::from_min_size(r.left_top() + egui::vec2(0.0, size * 0.1), egui::vec2(size * 3.0, 3.5));
+                    ui.painter().rect_filled(bar, 2.0, rc.th.accent);
+                }
+                2 => {
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(width, size * 0.3), egui::Sense::hover());
+                    ui.painter().hline(r.x_range(), r.top() + 1.0, Stroke::new(1.0_f32, rc.th.border));
+                }
+                _ => {}
             }
             a
         }
@@ -150,18 +128,22 @@ fn inner(ui: &mut Ui, b: &Block, rc: &mut Rc, idx: usize, color: Color32) -> Opt
                 let p = ui.painter();
                 match m {
                     Marker::Bullet => {
-                        p.circle_filled(c, size * 0.16, rc.th.dim);
+                        if b.indent <= 1 {
+                            p.circle_filled(c, size * 0.15, rc.th.accent);
+                        } else {
+                            p.circle_stroke(c, size * 0.14, Stroke::new(1.3_f32, rc.th.accent));
+                        }
                     }
                     Marker::Number(n) => {
-                        p.text(rect.right_center() - egui::vec2(size * 0.35, 0.0), egui::Align2::RIGHT_CENTER, format!("{n}."), FontId::proportional(size), rc.th.dim);
+                        p.text(rect.right_center() - egui::vec2(size * 0.35, 0.0), egui::Align2::RIGHT_CENTER, format!("{n}."), FontId::new(size * 0.95, bold_family()), rc.th.accent);
                     }
                     Marker::Task(done) => {
                         let r = egui::Rect::from_center_size(c + egui::vec2(size * 0.15, 0.0), egui::vec2(size * 0.8, size * 0.8));
-                        p.rect_stroke(r, 3.0, Stroke::new(1.5_f32, rc.th.dim), egui::StrokeKind::Inside);
+                        p.rect_stroke(r, 4.0, Stroke::new(1.5_f32, mix(rc.th.dim, rc.th.accent, 0.4)), egui::StrokeKind::Inside);
                         if *done {
-                            p.rect_filled(r.shrink(1.0), 3.0, rc.th.bar);
+                            p.rect_filled(r, 4.0, rc.th.accent);
                             let pts = [r.left_center() + egui::vec2(r.width() * 0.2, 0.0), r.center_bottom() - egui::vec2(0.0, r.height() * 0.25), r.right_top() + egui::vec2(-r.width() * 0.2, r.height() * 0.25)];
-                            p.line(pts.to_vec(), Stroke::new(2.0_f32, Color32::WHITE));
+                            p.line(pts.to_vec(), Stroke::new(2.0_f32, rc.th.bg));
                         }
                     }
                     Marker::None => {}
@@ -178,34 +160,50 @@ fn inner(ui: &mut Ui, b: &Block, rc: &mut Rc, idx: usize, color: Color32) -> Opt
             let indent = b.indent as f32 * size * 1.5;
             ui.horizontal_top(|ui| {
                 ui.add_space(indent);
-                egui::Frame::new()
+                let pad = (size * 0.85) as i8;
+                let r = egui::Frame::new()
                     .fill(rc.th.code_bg)
-                    .corner_radius(6.0)
-                    .inner_margin(egui::Margin::same((size * 0.7) as i8))
+                    .stroke(Stroke::new(1.0_f32, mix(rc.th.border, rc.th.code_bg, 0.3)))
+                    .corner_radius(10.0)
+                    .inner_margin(egui::Margin { left: pad + 4, right: pad, top: pad, bottom: pad })
                     .show(ui, |ui| {
                         let w = ui.available_width();
                         ui.set_width(w);
-                        if !lang.is_empty() {
-                            ui.label(egui::RichText::new(lang).size(size * 0.75).color(rc.th.dim));
-                        }
-                        rich(ui, &b.spans, size * 0.9, false, rc.th.text, rc, &mut ord, w, Mode::CodeBlock)
-                    })
-                    .inner
+                        rich(ui, &b.spans, size * 0.88, false, rc.th.text, rc, &mut ord, w, Mode::CodeBlock)
+                    });
+                let rect = r.response.rect;
+                // 왼쪽 강조 줄 + 오른쪽 위 언어 표시
+                let stripe = egui::Rect::from_min_max(rect.left_top() + egui::vec2(1.0, 10.0), egui::pos2(rect.left() + 4.0, rect.bottom() - 10.0));
+                ui.painter().rect_filled(stripe, 2.0, mix(rc.th.accent, rc.th.code_bg, 0.35));
+                if !lang.is_empty() {
+                    ui.painter().text(rect.right_top() + egui::vec2(-10.0, 7.0), egui::Align2::RIGHT_TOP, lang.to_uppercase(), FontId::new(size * 0.62, bold_family()), rc.th.dim);
+                }
+                r.inner
             })
             .inner
         }
         Kind::Rule => {
-            ui.add(egui::Separator::default().spacing(size));
+            // 가운데 점 3개가 있는 구분선
+            let (r, _) = ui.allocate_exact_size(egui::vec2(width, size * 1.6), egui::Sense::hover());
+            let c = r.center();
+            let p = ui.painter();
+            p.hline(r.left()..=c.x - size * 1.4, c.y, Stroke::new(1.0_f32, rc.th.border));
+            p.hline(c.x + size * 1.4..=r.right(), c.y, Stroke::new(1.0_f32, rc.th.border));
+            for k in [-1.0, 0.0, 1.0] {
+                p.circle_filled(c + egui::vec2(k * size * 0.6, 0.0), 2.2, rc.th.accent);
+            }
             None
         }
         Kind::Table { header, rows, .. } => {
             let ncols = rows.iter().map(|r| r.len()).chain([header.len()]).max().unwrap_or(1).max(1);
-            let cw = ((width - ncols as f32 * size) / ncols as f32).max(size * 4.0);
+            let cw = ((width - 20.0 - ncols as f32 * size) / ncols as f32).max(size * 4.0);
             let mut act = None;
+            let cw = cw - size * 0.2;
+            egui::Frame::new().stroke(Stroke::new(1.0_f32, rc.th.border)).corner_radius(8.0).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
             egui::ScrollArea::horizontal().id_salt(("tbl", idx)).show(ui, |ui| {
                 egui::Grid::new(("grid", idx)).striped(true).spacing([size * 0.9, size * 0.45]).show(ui, |ui| {
                     for cell in header {
-                        if let Some(a) = rich(ui, cell, size, true, rc.th.strong, rc, &mut ord, cw, Mode::Normal) {
+                        if let Some(a) = rich(ui, cell, size * 0.95, true, rc.th.accent2, rc, &mut ord, cw, Mode::Normal) {
                             act = Some(a);
                         }
                     }
@@ -226,6 +224,7 @@ fn inner(ui: &mut Ui, b: &Block, rc: &mut Rc, idx: usize, color: Color32) -> Opt
                         ui.end_row();
                     }
                 });
+            });
             });
             act
         }
@@ -301,8 +300,8 @@ fn fmt(sp: &Span, size: f32, all_bold: bool, color: Color32, th: &Theme, mode: M
         f.color = th.code_fg;
     }
     if sp.link.is_some() {
-        f.color = th.link;
-        f.underline = Stroke::new(1.0_f32, th.link.gamma_multiply(0.6));
+        f.color = th.accent;
+        f.underline = Stroke::new(1.0_f32, mix(th.bg, th.accent, 0.45));
     }
     f
 }
