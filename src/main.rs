@@ -3,6 +3,7 @@
 
 mod app;
 mod assoc;
+mod fonts;
 mod ipc;
 mod markdown;
 mod position;
@@ -12,57 +13,8 @@ mod style;
 mod vault;
 mod watcher;
 
-use eframe::egui::{self, FontData, FontDefinitions, FontFamily};
+use eframe::egui;
 use std::path::PathBuf;
-use std::sync::Arc;
-
-fn font_dirs() -> Vec<PathBuf> {
-    let mut v = vec![];
-    if let Some(w) = std::env::var_os("WINDIR") {
-        v.push(PathBuf::from(w).join("Fonts"));
-    }
-    v.push(PathBuf::from(r"C:\Windows\Fonts"));
-    v.push(PathBuf::from("/usr/share/fonts/truetype/nanum"));
-    v.push(PathBuf::from("/usr/share/fonts/opentype/noto"));
-    v
-}
-
-fn load_font(names: &[&str]) -> Option<Vec<u8>> {
-    for d in font_dirs() {
-        for n in names {
-            if let Ok(b) = std::fs::read(d.join(n)) {
-                return Some(b);
-            }
-        }
-    }
-    None
-}
-
-/// 시스템에 설치된 한글 글꼴(맑은 고딕)을 사용 → 실행 파일에 글꼴을 넣지 않아 용량이 작음
-fn setup_fonts(ctx: &egui::Context) -> bool {
-    let mut fonts = FontDefinitions::default();
-    let base_prop = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
-    let mut ok = false;
-    let mut bold = base_prop.clone();
-    if let Some(b) = load_font(&["malgun.ttf", "NanumGothic.ttf"]) {
-        fonts.font_data.insert("kr".into(), Arc::new(FontData::from_owned(b)));
-        fonts.families.get_mut(&FontFamily::Proportional).unwrap().insert(0, "kr".into());
-        fonts.families.get_mut(&FontFamily::Monospace).unwrap().push("kr".into());
-        bold.insert(0, "kr".into());
-        ok = true;
-    }
-    if let Some(b) = load_font(&["malgunbd.ttf", "NanumGothicBold.ttf"]) {
-        fonts.font_data.insert("kr_bold".into(), Arc::new(FontData::from_owned(b)));
-        bold.insert(0, "kr_bold".into());
-    }
-    if let Some(b) = load_font(&["consola.ttf"]) {
-        fonts.font_data.insert("mono".into(), Arc::new(FontData::from_owned(b)));
-        fonts.families.get_mut(&FontFamily::Monospace).unwrap().insert(0, "mono".into());
-    }
-    fonts.families.insert(render::bold_family(), bold);
-    ctx.set_fonts(fonts);
-    ok
-}
 
 fn main() -> eframe::Result<()> {
     let arg = std::env::args_os().nth(1).filter(|a| !a.is_empty()).map(PathBuf::from);
@@ -102,7 +54,8 @@ fn main() -> eframe::Result<()> {
         "MD Viewer",
         opts,
         Box::new(move |cc| {
-            let fonts_ok = setup_fonts(&cc.egui_ctx);
+            // 보정 없이 먼저 설치하고, 첫 화면에서 기준선을 측정해 다시 설치함 (app.rs)
+            let fonts_ok = fonts::install(&cc.egui_ctx, saved.font, fonts::Tweaks::default());
             Ok(Box::new(app::App::new(cc, saved, fonts_ok, arg)))
         }),
     )

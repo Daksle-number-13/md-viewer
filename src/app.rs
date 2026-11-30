@@ -59,6 +59,8 @@ pub struct App {
     reload_tries: u8,
     rescan_due: Option<Instant>,
     fonts_ok: bool,
+    /// 다음 프레임에 글꼴 기준선을 측정해 보정해야 함
+    font_calib: bool,
     reveal: bool,
     ipc: Option<Receiver<Option<PathBuf>>>,
     tree_filter: String,
@@ -118,6 +120,7 @@ impl App {
             reload_tries: 0,
             rescan_due: None,
             fonts_ok,
+            font_calib: true,
             reveal: true,
             ipc: crate::ipc::listen(ctx.clone()),
             tree_filter: String::new(),
@@ -870,6 +873,23 @@ impl App {
                     }
                 }
             });
+            ui.label(egui::RichText::new("글꼴").small().weak());
+            ui.horizontal(|ui| {
+                for (i, n) in crate::fonts::CHOICES.iter().enumerate() {
+                    if ui.selectable_label(self.saved.font == i as u8, *n).clicked() && self.saved.font != i as u8 {
+                        self.saved.font = i as u8;
+                        // 보정 없이 설치 → 다음 프레임에 측정·보정
+                        self.fonts_ok = crate::fonts::install(ctx, self.saved.font, crate::fonts::Tweaks::default());
+                        self.font_calib = true;
+                        self.layout.key.0 = u64::MAX;
+                        ctx.request_repaint();
+                        self.mark_dirty();
+                    }
+                }
+            });
+            if self.saved.font == 0 {
+                ui.label(egui::RichText::new("마비노기가 제공한 마비옛체 서체 (ⓒ 넥슨코리아)").small().weak());
+            }
             ui.separator();
             if ui.button("🗋  .md 파일을 이 뷰어로 열기 (연결 등록)").clicked() {
                 match crate::assoc::register() {
@@ -1140,7 +1160,7 @@ impl App {
                 });
             }
             if !self.fonts_ok {
-                ui.colored_label(egui::Color32::YELLOW, "한글 글꼴(맑은 고딕)을 찾지 못해 한글이 깨질 수 있습니다.");
+                ui.colored_label(egui::Color32::YELLOW, "맑은 고딕을 찾지 못해 한글이 깨질 수 있습니다. ⚙ 설정에서 '마비노기 클래식' 글꼴을 고르세요.");
             }
             if self.file.is_none() {
                 self.welcome(ui, ctx);
@@ -1314,6 +1334,14 @@ fn tree_ui(ui: &mut egui::Ui, node: &Node, cur: Option<&Path>, reveal: bool, out
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.font_calib {
+            // 보정 없는 글꼴로 기준선 측정 → 보정값을 넣어 다시 설치. 이번 화면은 버리고 바로 다시 그림
+            self.font_calib = false;
+            let t = crate::fonts::measure(ctx);
+            self.fonts_ok = crate::fonts::install(ctx, self.saved.font, t);
+            self.layout.key.0 = u64::MAX;
+            ctx.request_discard("font calibration");
+        }
         self.handle_events(ctx);
         self.shortcuts(ctx);
         self.top_bar(ctx);

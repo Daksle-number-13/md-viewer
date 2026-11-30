@@ -36,6 +36,8 @@ pub struct Saved {
     pub dark_theme: u8,
     pub light_theme: u8,
     pub outline_w: f32,
+    /// 본문 글꼴: 0 마비노기 클래식(내장), 1 맑은 고딕(시스템)
+    pub font: u8,
 }
 
 impl Default for Saved {
@@ -59,6 +61,7 @@ impl Default for Saved {
             dark_theme: 0,
             light_theme: 3,
             outline_w: 230.0,
+            font: 0,
         }
     }
 }

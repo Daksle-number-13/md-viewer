@@ -285,7 +285,8 @@ fn fmt(sp: &Span, size: f32, all_bold: bool, color: Color32, th: &Theme, mode: M
     } else {
         FontFamily::Proportional
     };
-    let fsize = if sp.code && mode == Mode::Normal { size * 0.9 } else { size };
+    // 인라인 코드도 본문과 같은 크기 (줄 높이가 들쭉날쭉하지 않도록)
+    let fsize = size;
     let mut f = TextFormat {
         font_id: FontId::new(fsize, family),
         color,
