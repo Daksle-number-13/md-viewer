@@ -1,0 +1,26 @@
+[package]
+name = "md-viewer"
+version = "0.1.0"
+edition = "2024"
+description = "가벼운 Markdown 전용 뷰어 (읽던 위치 기억 + 외부 수정 시 자동 새로고침)"
+
+[dependencies]
+eframe = { version = "0.33", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+pulldown-cmark = { version = "0.13", default-features = false }
+notify = "9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp"] }
+
+[target.'cfg(windows)'.dependencies]
+rfd = { version = "0.18", default-features = false }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[build-dependencies]
+embed-resource = "3"

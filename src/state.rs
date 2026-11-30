@@ -1,0 +1,109 @@
+//! 설정/읽던 위치 저장 (Windows: %APPDATA%\MdViewer\state.json)
+
+use crate::position::Anchor;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct FileState {
+    pub anchor: Anchor,
+    /// 마지막으로 본 시각(초). 오래된 기록 정리용
+    pub seen: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+pub struct Saved {
+    pub files: HashMap<String, FileState>,
+    pub recent: Vec<String>,
+    pub vault: Option<String>,
+    pub last_file: Option<String>,
+    pub dark: bool,
+    pub zoom: f32,
+    pub show_tree: bool,
+    pub show_outline: bool,
+    pub window: Option<[f32; 2]>,
+    pub pos: Option<[f32; 2]>,
+    pub maximized: bool,
+    /// 본문 폭: 0 좁게, 1 보통, 2 넓게, 3 창 너비 전체
+    pub width_mode: u8,
+    /// 줄 간격 배수
+    pub line_gap: f32,
+    pub tree_w: f32,
+    pub outline_w: f32,
+}
+
+impl Default for Saved {
+    fn default() -> Self {
+        Self {
+            files: HashMap::new(),
+            recent: vec![],
+            vault: None,
+            last_file: None,
+            dark: true,
+            zoom: 1.0,
+            show_tree: true,
+            show_outline: true,
+            window: None,
+            pos: None,
+            maximized: false,
+            width_mode: 1,
+            line_gap: 1.6,
+            tree_w: 250.0,
+            outline_w: 230.0,
+        }
+    }
+}
+
+const MAX_FILES: usize = 1000;
+
+pub fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    let base = std::env::var_os("APPDATA").map(PathBuf::from);
+    #[cfg(not(windows))]
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
+    base.map(|b| b.join("MdViewer"))
+}
+
+impl Saved {
+    pub fn load() -> Self {
+        dir()
+            .and_then(|d| std::fs::read_to_string(d.join("state.json")).ok())
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&mut self) {
+        if self.files.len() > MAX_FILES {
+            let mut v: Vec<(String, u64)> = self.files.iter().map(|(k, f)| (k.clone(), f.seen)).collect();
+            v.sort_by_key(|x| std::cmp::Reverse(x.1));
+            for (k, _) in v.into_iter().skip(MAX_FILES) {
+                self.files.remove(&k);
+            }
+        }
+        self.recent.truncate(15);
+        let Some(d) = dir() else { return };
+        let _ = std::fs::create_dir_all(&d);
+        if let Ok(json) = serde_json::to_string(self) {
+            let tmp = d.join("state.json.tmp");
+            if std::fs::write(&tmp, json).is_ok() {
+                let _ = std::fs::rename(&tmp, d.join("state.json"));
+            }
+        }
+    }
+
+    pub fn push_recent(&mut self, p: &str) {
+        self.recent.retain(|x| x != p);
+        self.recent.insert(0, p.to_string());
+    }
+}
