@@ -64,6 +64,7 @@ pub struct App {
     tree_filter: String,
     content_h: f32,
     doc_end: f32,
+    logo: Option<egui::TextureHandle>,
     fullscreen: bool,
 }
 
@@ -122,6 +123,11 @@ impl App {
             tree_filter: String::new(),
             content_h: 0.0,
             doc_end: 0.0,
+            logo: image::load_from_memory(include_bytes!("../assets/icon64.png")).ok().map(|i| {
+                let i = i.into_rgba8();
+                let ci = egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], &i);
+                ctx.load_texture("logo", ci, egui::TextureOptions::LINEAR)
+            }),
             fullscreen: false,
         };
         match arg {
@@ -625,11 +631,62 @@ impl App {
         ui.add(egui::Button::new(txt).selected(on).min_size(egui::vec2(30.0, 26.0))).on_hover_text(tip)
     }
 
+    /// 창 조절 버튼(최소화 0, 최대화 1, 닫기 2)을 직접 그린다
+    fn win_btn(ui: &mut egui::Ui, kind: u8, th: &style::Palette, maxed: bool) -> egui::Response {
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(46.0, TITLE_H), egui::Sense::click());
+        let hov = resp.hovered();
+        let p = ui.painter();
+        if hov {
+            let bg = if kind == 2 { egui::Color32::from_rgb(232, 17, 35) } else { style::mix(th.bar, th.strong, 0.12) };
+            p.rect_filled(rect, 0.0, bg);
+        }
+        let col = if kind == 2 && hov { egui::Color32::WHITE } else { th.text };
+        let st = egui::Stroke::new(1.1_f32, col);
+        let c = rect.center();
+        let s = 5.0;
+        match kind {
+            0 => {
+                p.hline(c.x - s..=c.x + s, c.y, st);
+            }
+            1 if maxed => {
+                p.rect_stroke(egui::Rect::from_min_size(c + egui::vec2(-s, -s + 2.0), egui::vec2(8.0, 8.0)), 1.0, st, egui::StrokeKind::Inside);
+                p.line(vec![c + egui::vec2(-s + 2.0, -s), c + egui::vec2(s, -s), c + egui::vec2(s, s - 2.0)], st);
+            }
+            1 => {
+                p.rect_stroke(egui::Rect::from_center_size(c, egui::vec2(10.0, 10.0)), 1.0, st, egui::StrokeKind::Inside);
+            }
+            _ => {
+                p.line_segment([c + egui::vec2(-s, -s), c + egui::vec2(s, s)], st);
+                p.line_segment([c + egui::vec2(-s, s), c + egui::vec2(s, -s)], st);
+            }
+        }
+        resp.on_hover_text(["최소화", if maxed { "이전 크기로" } else { "최대화" }, "닫기"][kind as usize])
+    }
+
+    /// 테마에 맞춘 제목 표시줄 (Windows 기본 제목 표시줄 대신 사용)
     fn top_bar(&mut self, ctx: &egui::Context) {
         let dark = self.saved.dark;
-        let frame = egui::Frame::new().fill(self.theme.bar).inner_margin(egui::Margin::symmetric(8, 6));
-        egui::TopBottomPanel::top("bar").frame(frame).show(ctx, |ui| {
-            ui.horizontal(|ui| {
+        let maxed = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        let frame = egui::Frame::new().fill(self.theme.bar).inner_margin(egui::Margin { left: 10, right: 0, top: 0, bottom: 0 });
+        egui::TopBottomPanel::top("bar").exact_height(TITLE_H).frame(frame).show(ctx, |ui| {
+            // 빈 곳을 끌면 창 이동, 두 번 클릭하면 최대화/복원 (버튼은 이 위에 놓여서 우선 동작)
+            let bar = ui.max_rect();
+            let drag = ui.interact(bar, egui::Id::new("title_drag"), egui::Sense::click_and_drag());
+            if drag.drag_started_by(egui::PointerButton::Primary) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
+            if drag.double_clicked() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maxed));
+            }
+            ui.horizontal_centered(|ui| {
+                // 로고 + 브랜드
+                if let Some(t) = &self.logo {
+                    ui.add(egui::Image::new((t.id(), egui::vec2(20.0, 20.0))));
+                }
+                ui.label(egui::RichText::new("DAKSLE").strong().size(13.0).color(self.theme.strong));
+                ui.label(egui::RichText::new("MD Viewer").size(13.0).color(self.theme.dim));
+                ui.add_space(6.0);
+                ui.separator();
                 if Self::icon_btn(ui, "☰", self.saved.show_tree, "폴더 트리 보이기/숨기기 (Ctrl+B)").clicked() {
                     self.saved.show_tree ^= true;
                     self.mark_dirty();
@@ -661,8 +718,21 @@ impl App {
                     self.open_file(ctx, &p, None);
                 }
 
-                // 오른쪽 정렬 영역
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    // 창 조절 버튼
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    if Self::win_btn(ui, 2, &self.theme, maxed).clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    if Self::win_btn(ui, 1, &self.theme, maxed).clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maxed));
+                    }
+                    if Self::win_btn(ui, 0, &self.theme, maxed).clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                    }
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.add_space(6.0);
+                    ui.separator();
                     if Self::icon_btn(ui, "📖", self.saved.show_outline, "목차 보이기/숨기기 (Ctrl+L)").clicked() {
                         self.saved.show_outline ^= true;
                         self.mark_dirty();
@@ -682,16 +752,48 @@ impl App {
                         self.refresh_search(false);
                     }
                     ui.separator();
-                    // 가운데: 현재 위치 (폴더 › 파일)
+                    // 가운데: 현재 위치 (폴더 › 파일). 글자는 클릭을 받지 않아 끌어서 창 이동 가능
                     let crumbs = self.breadcrumb();
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.separator();
                         ui.style_mut().wrap_mode = Some(TextWrapMode::Truncate);
-                        ui.label(egui::RichText::new(crumbs).color(self.theme.dim));
+                        ui.add(egui::Label::new(egui::RichText::new(crumbs).color(self.theme.dim)).selectable(false).sense(egui::Sense::empty()));
                     });
                 });
             });
         });
+    }
+
+    /// 기본 테두리가 없으므로 창 가장자리에서 크기 조절을 직접 처리하고, 얇은 테두리를 그린다
+    fn window_frame(&mut self, ctx: &egui::Context) {
+        let (maxed, full) = ctx.input(|i| (i.viewport().maximized.unwrap_or(false), i.viewport().fullscreen.unwrap_or(false)));
+        if maxed || full {
+            return;
+        }
+        let r = ctx.viewport_rect();
+        ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("win_border")))
+            .rect_stroke(r, 0.0, egui::Stroke::new(1.0_f32, style::mix(self.theme.border, self.theme.accent, 0.15)), egui::StrokeKind::Inside);
+        let Some(p) = ctx.input(|i| i.pointer.hover_pos()) else { return };
+        let m = 5.0;
+        let (w, e, n, s) = (p.x - r.left() < m, r.right() - p.x < m, p.y - r.top() < m, r.bottom() - p.y < m);
+        use egui::{CursorIcon as C, ResizeDirection as D};
+        let dir = match (n, s, w, e) {
+            (true, _, true, _) => Some((D::NorthWest, C::ResizeNorthWest)),
+            (true, _, _, true) => Some((D::NorthEast, C::ResizeNorthEast)),
+            (_, true, true, _) => Some((D::SouthWest, C::ResizeSouthWest)),
+            (_, true, _, true) => Some((D::SouthEast, C::ResizeSouthEast)),
+            (true, ..) => Some((D::North, C::ResizeVertical)),
+            (_, true, ..) => Some((D::South, C::ResizeVertical)),
+            (_, _, true, _) => Some((D::West, C::ResizeHorizontal)),
+            (_, _, _, true) => Some((D::East, C::ResizeHorizontal)),
+            _ => None,
+        };
+        if let Some((d, c)) = dir {
+            ctx.set_cursor_icon(c);
+            if ctx.input(|i| i.pointer.primary_pressed()) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(d));
+            }
+        }
     }
 
     fn breadcrumb(&self) -> String {
@@ -1135,6 +1237,8 @@ impl App {
     }
 }
 
+const TITLE_H: f32 = 40.0;
+
 fn fmt_num(n: usize) -> String {
     let s = n.to_string();
     let mut out = String::new();
@@ -1193,6 +1297,7 @@ impl eframe::App for App {
         self.tree_panel(ctx);
         self.outline_panel(ctx);
         self.central(ctx);
+        self.window_frame(ctx);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

@@ -82,6 +82,7 @@ fn main() -> eframe::Result<()> {
         .with_inner_size(size)
         .with_min_inner_size([480.0, 320.0])
         .with_drag_and_drop(true)
+        .with_decorations(false) // 테마에 맞춘 자체 제목 표시줄 사용
         .with_maximized(saved.maximized);
     if let Some(icon) = icon {
         vb = vb.with_icon(icon);
