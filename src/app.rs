@@ -683,7 +683,7 @@ impl App {
                 if let Some(t) = &self.logo {
                     ui.add(egui::Image::new((t.id(), egui::vec2(20.0, 20.0))));
                 }
-                ui.label(egui::RichText::new("DAKSLE").strong().size(13.0).color(egui::Color32::from_rgb(232, 182, 0)));
+                ui.label(egui::RichText::new("DAKSLE").strong().size(13.0).color(egui::Color32::from_rgb(255, 214, 10)));
                 ui.label(egui::RichText::new("MD Viewer").size(13.0).color(self.theme.dim));
                 ui.add_space(6.0);
                 ui.separator();
