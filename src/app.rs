@@ -683,7 +683,12 @@ impl App {
                 if let Some(t) = &self.logo {
                     ui.add(egui::Image::new((t.id(), egui::vec2(20.0, 20.0))));
                 }
-                ui.label(egui::RichText::new("DAKSLE").strong().size(13.0).color(egui::Color32::from_rgb(255, 214, 10)));
+                if self.theme.dark {
+                    ui.label(egui::RichText::new("DAKSLE").strong().size(13.0).color(style::BRAND));
+                } else {
+                    // 밝은 바탕에서는 노란 배지 + 진한 글자로 (노란 글자는 잘 안 보임)
+                    ui.label(egui::RichText::new(" DAKSLE ").strong().size(13.0).color(egui::Color32::from_rgb(26, 28, 32)).background_color(style::BRAND));
+                }
                 ui.label(egui::RichText::new("MD Viewer").size(13.0).color(self.theme.dim));
                 ui.add_space(6.0);
                 ui.separator();
@@ -895,9 +900,11 @@ impl App {
                 ui.style_mut().override_text_style = Some(egui::TextStyle::Small);
                 let dim = self.theme.dim;
                 if let Some((s, _)) = &self.status {
-                    ui.label(egui::RichText::new(format!("●  {s}")).color(self.theme.accent));
+                    ui.label(egui::RichText::new("●").color(self.theme.brand));
+                    ui.label(egui::RichText::new(s.as_str()).color(self.theme.text));
                 } else if let Some(f) = &self.file {
-                    ui.label(egui::RichText::new("●  변경 감시 중").color(dim)).on_hover_text(f.path.to_string_lossy());
+                    ui.label(egui::RichText::new("●").color(style::mix(self.theme.brand, self.theme.bar, 0.35)));
+                    ui.label(egui::RichText::new("변경 감시 중").color(dim)).on_hover_text(f.path.to_string_lossy());
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if let Some(f) = &self.file {
@@ -1002,7 +1009,7 @@ impl App {
                         let resp = ui.add(egui::Button::new(t).frame(false).selected(sel));
                         if sel {
                             let rr = resp.rect;
-                            ui.painter().vline(rr.left() - 5.0, rr.y_range(), egui::Stroke::new(2.0_f32, accent));
+                            ui.painter().vline(rr.left() - 5.0, rr.y_range(), egui::Stroke::new(3.0_f32, self.theme.brand));
                         }
                         if resp.clicked() {
                             jump = Some(h.block);
@@ -1071,7 +1078,13 @@ impl App {
         let mut action = 0;
         ui.vertical_centered(|ui| {
             ui.add_space((ui.available_height() * 0.18).max(20.0));
+            if let Some(t) = &self.logo {
+                ui.add(egui::Image::new((t.id(), egui::vec2(72.0, 72.0))));
+                ui.add_space(10.0);
+            }
             ui.label(egui::RichText::new("MD Viewer").size(32.0).strong());
+            let (r, _) = ui.allocate_exact_size(egui::vec2(48.0, 6.0), egui::Sense::hover());
+            ui.painter().rect_filled(egui::Rect::from_center_size(r.center(), egui::vec2(48.0, 3.5)), 2.0, self.theme.brand);
             ui.add_space(4.0);
             ui.label(egui::RichText::new("읽던 위치를 기억하는 가벼운 Markdown 뷰어").color(self.theme.dim));
             ui.add_space(24.0);
@@ -1113,6 +1126,13 @@ impl App {
     fn central(&mut self, ctx: &egui::Context) {
         let fill = ctx.style().visuals.panel_fill;
         egui::CentralPanel::default().frame(egui::Frame::new().fill(fill).inner_margin(egui::Margin::symmetric(0, 6))).show(ctx, |ui| {
+            // 읽기 진행 막대 (브랜드 노랑)
+            if self.file.is_some() && self.doc_end > self.viewport_h + 1.0 {
+                let r = ui.max_rect();
+                let pct = (self.last_offset / (self.doc_end - self.viewport_h).max(1.0)).clamp(0.0, 1.0);
+                let bar = egui::Rect::from_min_size(egui::pos2(r.left(), r.top() - 6.0), egui::vec2(r.width() * pct, 2.5));
+                ui.painter().rect_filled(bar, 0.0, self.theme.brand);
+            }
             if self.search.open {
                 ui.horizontal(|ui| {
                     ui.add_space(12.0);
@@ -1278,8 +1298,12 @@ fn tree_ui(ui: &mut egui::Ui, node: &Node, cur: Option<&Path>, reveal: bool, out
         } else {
             let sel = cur == Some(ch.path.as_path());
             let r = ui.selectable_label(sel, format!("🗋 {}", ch.name));
-            if sel && reveal {
-                r.scroll_to_me(Some(egui::Align::Center));
+            if sel {
+                let rr = r.rect;
+                ui.painter().vline(rr.left() - 4.0, rr.y_range().shrink(3.0), egui::Stroke::new(3.0_f32, ui.visuals().warn_fg_color));
+                if reveal {
+                    r.scroll_to_me(Some(egui::Align::Center));
+                }
             }
             if r.clicked() {
                 *out = Some(ch.path.clone());

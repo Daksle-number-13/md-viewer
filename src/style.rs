@@ -28,7 +28,14 @@ pub struct Palette {
     pub quote_bg: Color32,
     pub hl: Color32,
     pub hl_cur: Color32,
+    /// DAKSLE 브랜드 노란색 (막대·점·하이라이트 등 포인트용, 글자색으로는 다크 테마에서만)
+    pub brand: Color32,
 }
+
+/// 아이콘과 같은 브랜드 노란색
+pub const BRAND: Color32 = Color32::from_rgb(255, 214, 10);
+/// 밝은 바탕 위에서도 보이도록 조금 진하게 한 노란색
+pub const BRAND_LIGHT: Color32 = Color32::from_rgb(242, 178, 0);
 
 const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
     Color32::from_rgb(r, g, b)
@@ -51,8 +58,9 @@ pub const THEMES: [Palette; 4] = [
         code_bg: rgb(22, 27, 36),
         code_fg: rgb(244, 163, 190),
         quote_bg: rgb(17, 27, 32),
-        hl: Color32::from_rgba_premultiplied(70, 58, 6, 70),
-        hl_cur: rgb(245, 158, 11),
+        hl: Color32::from_rgba_premultiplied(77, 64, 3, 77),
+        hl_cur: BRAND,
+        brand: BRAND,
     },
     Palette {
         name: "그래파이트",
@@ -70,8 +78,9 @@ pub const THEMES: [Palette; 4] = [
         code_bg: rgb(34, 34, 39),
         code_fg: rgb(252, 169, 122),
         quote_bg: rgb(34, 30, 23),
-        hl: Color32::from_rgba_premultiplied(70, 58, 6, 70),
-        hl_cur: rgb(234, 88, 12),
+        hl: Color32::from_rgba_premultiplied(77, 64, 3, 77),
+        hl_cur: BRAND,
+        brand: BRAND,
     },
     Palette {
         name: "페이퍼",
@@ -89,8 +98,9 @@ pub const THEMES: [Palette; 4] = [
         code_bg: rgb(242, 236, 226),
         code_fg: rgb(180, 54, 30),
         quote_bg: rgb(245, 237, 226),
-        hl: rgb(253, 230, 138),
-        hl_cur: rgb(251, 146, 60),
+        hl: rgb(255, 240, 160),
+        hl_cur: BRAND,
+        brand: BRAND_LIGHT,
     },
     Palette {
         name: "스노우",
@@ -108,8 +118,9 @@ pub const THEMES: [Palette; 4] = [
         code_bg: rgb(243, 244, 250),
         code_fg: rgb(192, 38, 211),
         quote_bg: rgb(242, 243, 254),
-        hl: rgb(254, 240, 138),
-        hl_cur: rgb(251, 146, 60),
+        hl: rgb(255, 240, 160),
+        hl_cur: BRAND,
+        brand: BRAND_LIGHT,
     },
 ];
 
@@ -133,6 +144,8 @@ pub fn apply(ctx: &egui::Context, p: &Palette) {
     v.faint_bg_color = mix(p.bg, p.side, 0.7);
     v.code_bg_color = p.code_bg;
     v.hyperlink_color = p.accent;
+    // 트리의 선택 표시 막대 등에서 쓰는 브랜드 색
+    v.warn_fg_color = p.brand;
     v.selection.bg_fill = mix(p.bg, p.accent, if p.dark { 0.35 } else { 0.22 });
     v.selection.stroke = Stroke::new(1.0_f32, p.strong);
     v.window_corner_radius = CornerRadius::same(10);
@@ -146,7 +159,8 @@ pub fn apply(ctx: &egui::Context, p: &Palette) {
     w.noninteractive.fg_stroke = Stroke::new(1.0_f32, p.text);
     w.noninteractive.weak_bg_fill = p.side;
     w.inactive.weak_bg_fill = Color32::TRANSPARENT;
-    w.inactive.bg_fill = mix(p.side, p.bg, 0.5);
+    // 스크롤바 손잡이 등에 브랜드 노랑을 은은하게
+    w.inactive.bg_fill = mix(p.side, p.brand, if p.dark { 0.55 } else { 0.7 });
     w.inactive.bg_stroke = Stroke::NONE;
     w.inactive.fg_stroke = Stroke::new(1.0_f32, mix(p.text, p.dim, 0.3));
     w.hovered.weak_bg_fill = hover;

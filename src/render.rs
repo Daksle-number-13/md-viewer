@@ -106,7 +106,7 @@ fn inner(ui: &mut Ui, b: &Block, rc: &mut Rc, idx: usize, color: Color32) -> Opt
                     // H1: 짧은 강조색 막대
                     let (r, _) = ui.allocate_exact_size(egui::vec2(width, size * 0.5), egui::Sense::hover());
                     let bar = egui::Rect::from_min_size(r.left_top() + egui::vec2(0.0, size * 0.1), egui::vec2(size * 3.0, 3.5));
-                    ui.painter().rect_filled(bar, 2.0, rc.th.accent);
+                    ui.painter().rect_filled(bar, 2.0, rc.th.brand);
                 }
                 2 => {
                     let (r, _) = ui.allocate_exact_size(egui::vec2(width, size * 0.3), egui::Sense::hover());
@@ -190,7 +190,8 @@ fn inner(ui: &mut Ui, b: &Block, rc: &mut Rc, idx: usize, color: Color32) -> Opt
             p.hline(r.left()..=c.x - size * 1.4, c.y, Stroke::new(1.0_f32, rc.th.border));
             p.hline(c.x + size * 1.4..=r.right(), c.y, Stroke::new(1.0_f32, rc.th.border));
             for k in [-1.0, 0.0, 1.0] {
-                p.circle_filled(c + egui::vec2(k * size * 0.6, 0.0), 2.2, rc.th.accent);
+                let col = if k == 0.0 { rc.th.brand } else { rc.th.accent };
+                p.circle_filled(c + egui::vec2(k * size * 0.6, 0.0), if k == 0.0 { 3.0 } else { 2.2 }, col);
             }
             None
         }
@@ -340,7 +341,13 @@ fn rich(ui: &mut Ui, spans: &[Span], size: f32, all_bold: bool, color: Color32, 
         for (seg, hit) in split_matches(&sp.text, rc.query) {
             let mut ff = f.clone();
             if hit {
-                ff.background = if rc.cur_match == Some(*ord) { rc.th.hl_cur } else { rc.th.hl };
+                if rc.cur_match == Some(*ord) {
+                    // 현재 검색 결과: 브랜드 노랑 바탕 + 진한 글자
+                    ff.background = rc.th.hl_cur;
+                    ff.color = egui::Color32::from_rgb(26, 28, 32);
+                } else {
+                    ff.background = rc.th.hl;
+                }
                 *ord += 1;
             }
             job.append(seg, 0.0, ff);
