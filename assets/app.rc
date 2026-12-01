@@ -1,8 +1,8 @@
 1 ICON "icon.ico"
 
 1 VERSIONINFO
-FILEVERSION 0,7,3,0
-PRODUCTVERSION 0,7,3,0
+FILEVERSION 0,7,4,0
+PRODUCTVERSION 0,7,4,0
 BEGIN
   BLOCK "StringFileInfo"
   BEGIN
@@ -11,8 +11,8 @@ BEGIN
       VALUE "CompanyName", "DAKSLE"
       VALUE "FileDescription", "DAKSLE MD Reader"
       VALUE "ProductName", "DAKSLE MD Reader"
-      VALUE "FileVersion", "0.7.3"
-      VALUE "ProductVersion", "0.7.3"
+      VALUE "FileVersion", "0.7.4"
+      VALUE "ProductVersion", "0.7.4"
       VALUE "OriginalFilename", "md-viewer.exe"
     END
   END

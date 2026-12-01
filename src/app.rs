@@ -1049,9 +1049,19 @@ impl App {
                         let mut emojis = vec![];
                         crate::render::append_with_emoji(&mut job, &h.text, &tf, &self.theme, &mut emojis);
                         let galley = ui.fonts_mut(|f| f.layout_job(job));
-                        let resp = ui.add(egui::Button::new(galley.clone()).frame(false).selected(sel));
-                        let origin = egui::pos2(resp.rect.left() + pad.x, resp.rect.center().y - galley.size().y / 2.0);
-                        crate::render::paint_emojis(ui, &galley, origin, &emojis, &mut self.images);
+                        // 버튼을 직접 그린다: 글자 위치를 정확히 알아야 이모지 그림을 제자리에 얹을 수 있음
+                        let size = galley.size() + pad * 2.0;
+                        let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+                        if ui.is_rect_visible(rect) {
+                            let vis = ui.style().interact_selectable(&resp, sel);
+                            if resp.hovered() {
+                                ui.painter().rect_filled(rect, vis.corner_radius, vis.weak_bg_fill);
+                            }
+                            let origin = rect.min + pad;
+                            ui.painter().galley(origin, galley.clone(), color);
+                            crate::render::paint_emojis(ui, &galley, origin, &emojis, &mut self.images);
+                        }
+                        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                         if sel {
                             let rr = resp.rect;
                             ui.painter().vline(rr.left() - 5.0, rr.y_range(), egui::Stroke::new(3.0_f32, self.theme.brand));
