@@ -193,7 +193,9 @@ fn inner(ui: &mut Ui, b: &Block, rc: &mut Rc, idx: usize, color: Color32) -> Opt
                         let w = (g.size().x + size * 0.45).max(h);
                         let badge = egui::Rect::from_center_size(egui::pos2(rect.left() + size * 0.15 + w / 2.0, rect.center().y), egui::vec2(w, h));
                         p.rect_filled(badge, h / 2.0, rc.th.accent);
-                        p.galley(badge.center() - g.size() / 2.0 + egui::vec2(0.0, size * 0.06), g, rc.th.bg);
+                        // 글꼴마다 숫자 높이·기준선이 달라서, 실제 그려지는 잉크 영역의 가운데를 배지 가운데에 맞춘다
+                        let ink = ink_rect(&g).unwrap_or(egui::Rect::from_min_size(egui::Pos2::ZERO, g.size()));
+                        p.galley(badge.center() - ink.center().to_vec2(), g, rc.th.bg);
                     }
                     Marker::Task(done) => {
                         let r = egui::Rect::from_center_size(c + egui::vec2(size * 0.15, 0.0), egui::vec2(size * 0.85, size * 0.85));
@@ -324,6 +326,22 @@ fn image_ui(ui: &mut Ui, src: &str, alt: &str, rc: &mut Rc, width: f32) -> Optio
         }
     }
     None
+}
+
+/// 글자가 실제로 그려지는 영역 (글꼴 여백 제외, galley 기준 좌표)
+fn ink_rect(g: &egui::Galley) -> Option<egui::Rect> {
+    let mut r: Option<egui::Rect> = None;
+    for row in &g.rows {
+        for gl in &row.row.glyphs {
+            if gl.uv_rect.size.x <= 0.0 {
+                continue;
+            }
+            let min = row.pos + gl.pos.to_vec2() + gl.uv_rect.offset;
+            let gr = egui::Rect::from_min_size(min, gl.uv_rect.size);
+            r = Some(r.map_or(gr, |x| x.union(gr)));
+        }
+    }
+    r
 }
 
 /// 완료 체크박스 색
