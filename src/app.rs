@@ -63,6 +63,8 @@ pub struct App {
     fonts_ok: bool,
     /// 다음 프레임에 글꼴 기준선을 측정해 보정해야 함
     font_calib: bool,
+    /// Windows 시작 시 실행 여부 (설정 메뉴를 처음 열 때 레지스트리에서 읽음)
+    autostart: Option<bool>,
     reveal: bool,
     ipc: Option<Receiver<Option<PathBuf>>>,
     tree_filter: String,
@@ -134,6 +136,7 @@ impl App {
             rescan_due: None,
             fonts_ok,
             font_calib: true,
+            autostart: None,
             reveal: true,
             ipc: crate::ipc::listen(ctx.clone()),
             tree_filter: String::new(),
@@ -1035,6 +1038,19 @@ impl App {
                 ui.label(egui::RichText::new("마비노기가 제공한 마비옛체 서체 (ⓒ 넥슨코리아)").small().weak());
             }
             ui.separator();
+            let mut on = *self.autostart.get_or_insert_with(crate::autostart::is_enabled);
+            if ui.checkbox(&mut on, "Windows 시작 시 자동 실행").on_hover_text("PC를 켜고 로그인하면 DAKSLE MD Reader가 자동으로 열립니다").changed() {
+                match crate::autostart::set(on) {
+                    Ok(()) => {
+                        self.autostart = Some(on);
+                        self.set_status(if on { "Windows 시작 시 자동 실행을 켰습니다" } else { "Windows 시작 시 자동 실행을 껐습니다" });
+                    }
+                    Err(e) => {
+                        self.autostart = None;
+                        self.set_status(format!("자동 실행 설정 실패: {e}"));
+                    }
+                }
+            }
             if ui.button("🗋  .md 파일을 이 뷰어로 열기 (연결 등록)").clicked() {
                 match crate::assoc::register() {
                     Ok(()) => self.set_status("등록 완료. 열린 '기본 앱' 설정에서 .md 를 md-viewer 로 지정하세요"),
