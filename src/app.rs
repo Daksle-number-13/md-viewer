@@ -163,6 +163,13 @@ impl App {
             gs: Default::default(),
             pending_match: None,
         };
+        #[cfg(windows)]
+        if let Some(r) = app.saved.win_rect {
+            crate::winsnap::restore_rect(app.snap.hwnd(), r);
+            if app.saved.maximized {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+            }
+        }
         match arg {
             Some(p) if p.is_dir() => app.open_vault(ctx, &p),
             Some(p) => app.open_file(ctx, &p, None),
@@ -625,6 +632,13 @@ impl App {
             if maxed != self.saved.maximized {
                 self.saved.maximized = maxed;
                 self.mark_dirty();
+            }
+            #[cfg(windows)]
+            if let Some(r) = crate::winsnap::window_rect(self.snap.hwnd()) {
+                if self.saved.win_rect != Some(r) {
+                    self.saved.win_rect = Some(r);
+                    self.mark_dirty();
+                }
             }
             if !maxed {
                 if let Some(r) = inner {
@@ -1704,6 +1718,23 @@ fn tree_ui(ui: &mut egui::Ui, node: &Node, cur: Option<&Path>, reveal: bool, out
 }
 
 impl eframe::App for App {
+    /// 종료할 때 창 위치·읽던 위치 등 아직 저장 안 된 것을 바로 저장.
+    /// Windows 는 egui 가 알려 주는 논리 좌표 대신 실제 창 위치(GetWindowRect)를 직접 읽음
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        #[cfg(windows)]
+        if !self.fullscreen {
+            let h = self.snap.hwnd();
+            if crate::winsnap::is_maximized(h) {
+                self.saved.maximized = true;
+            } else if let Some(r) = crate::winsnap::window_rect(h) {
+                self.saved.maximized = false;
+                self.saved.win_rect = Some(r);
+            }
+        }
+        self.remember_current();
+        self.saved.save();
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.font_calib {
             // 보정 없는 글꼴로 기준선 측정 → 보정값을 넣어 다시 설치. 이번 화면은 버리고 바로 다시 그림
@@ -1724,10 +1755,5 @@ impl eframe::App for App {
         self.outline_panel(ctx);
         self.central(ctx);
         self.window_frame(ctx);
-    }
-
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.remember_current();
-        self.saved.save();
     }
 }

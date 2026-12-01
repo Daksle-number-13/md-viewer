@@ -26,6 +26,9 @@ pub struct Saved {
     pub window: Option<[f32; 2]>,
     pub pos: Option<[f32; 2]>,
     pub maximized: bool,
+    /// Windows: 창 위치 [왼, 위, 오른, 아래] (실제 픽셀, 화면 좌표)
+    #[serde(default)]
+    pub win_rect: Option<[i32; 4]>,
     /// 본문 폭: 0 좁게, 1 보통, 2 넓게, 3 창 너비 전체
     pub width_mode: u8,
     /// 줄 간격 배수
@@ -57,6 +60,7 @@ impl Default for Saved {
             window: None,
             pos: None,
             maximized: false,
+            win_rect: None,
             width_mode: 1,
             line_gap: 1.6,
             tree_w: 250.0,

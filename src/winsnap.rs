@@ -41,6 +41,10 @@ impl Snap {
         Snap { hwnd, ..Default::default() }
     }
 
+    pub fn hwnd(&self) -> isize {
+        self.hwnd
+    }
+
     fn h(&self) -> HWND {
         self.hwnd as HWND
     }
@@ -158,5 +162,59 @@ impl Snap {
                 self.side = Some((d2, self.rect()));
             }
         }
+    }
+}
+
+// ───────────── 창 위치 저장·복원 (실제 픽셀, 화면 좌표) ─────────────
+
+/// 보통 상태(최소화·최대화 아님)의 창 위치 [left, top, right, bottom]. 절반 스냅 상태면 그 위치 그대로.
+pub fn window_rect(hwnd: isize) -> Option<[i32; 4]> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::IsIconic;
+    let h = hwnd as HWND;
+    if hwnd == 0 || unsafe { IsIconic(h) } != 0 || unsafe { IsZoomed(h) } != 0 {
+        return None;
+    }
+    let mut r: RECT = unsafe { std::mem::zeroed() };
+    if unsafe { GetWindowRect(h, &mut r) } == 0 || r.right - r.left < 100 || r.bottom - r.top < 100 {
+        return None;
+    }
+    Some([r.left, r.top, r.right, r.bottom])
+}
+
+pub fn is_maximized(hwnd: isize) -> bool {
+    hwnd != 0 && unsafe { IsZoomed(hwnd as HWND) } != 0
+}
+
+/// 저장된 위치로 창을 옮김. 그 위치에 모니터가 없으면(모니터 분리 등) 주 모니터 가운데로,
+/// 화면보다 크면 작업 영역에 맞게 줄임.
+pub fn restore_rect(hwnd: isize, s: [i32; 4]) {
+    use windows_sys::Win32::Graphics::Gdi::{MonitorFromRect, MONITOR_DEFAULTTOPRIMARY};
+    if hwnd == 0 {
+        return;
+    }
+    let h = hwnd as HWND;
+    let mut r = RECT { left: s[0], top: s[1], right: s[2], bottom: s[3] };
+    // 제목 표시줄 부분(위쪽 40px)이 어느 모니터에든 걸쳐 있어야 잡아서 옮길 수 있음
+    let title = RECT { left: r.left + 40, top: r.top, right: (r.right - 40).max(r.left + 41), bottom: r.top + 40 };
+    let on_screen = !unsafe { MonitorFromRect(&title, MONITOR_DEFAULTTONULL) }.is_null();
+    let mon = unsafe { MonitorFromRect(&r, if on_screen { MONITOR_DEFAULTTONEAREST } else { MONITOR_DEFAULTTOPRIMARY }) };
+    let mut mi: MONITORINFO = unsafe { std::mem::zeroed() };
+    mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+    if unsafe { GetMonitorInfoW(mon, &mut mi) } == 0 {
+        return;
+    }
+    let wa = mi.rcWork;
+    let (ww, wh) = (wa.right - wa.left, wa.bottom - wa.top);
+    let w = (r.right - r.left).min(ww);
+    let hgt = (r.bottom - r.top).min(wh);
+    if !on_screen {
+        r.left = wa.left + (ww - w) / 2;
+        r.top = wa.top + (wh - hgt) / 2;
+    }
+    r.left = r.left.clamp(wa.left - w + 120, wa.right - 120);
+    r.top = r.top.clamp(wa.top, wa.bottom - 40);
+    // 배율이 다른 모니터로 옮기면 Windows 가 크기를 한 번 바꾸므로, 옮긴 뒤 한 번 더 정확한 크기를 지정
+    for _ in 0..2 {
+        unsafe { SetWindowPos(h, std::ptr::null_mut(), r.left, r.top, w, hgt, SWP_NOZORDER | SWP_NOACTIVATE) };
     }
 }
