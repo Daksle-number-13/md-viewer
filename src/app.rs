@@ -49,6 +49,8 @@ pub struct App {
     layout: Layout,
     pending_restore: Option<Anchor>,
     pending_offset: Option<f32>,
+    /// 목차에서 클릭한 헤딩 (블록 번호, 이동 후 스크롤 위치). 사용자가 스크롤하기 전까지 목차 강조를 이 항목에 고정
+    outline_pin: Option<(usize, Option<f32>)>,
     pending_heading: Option<String>,
     cur_anchor: Option<Anchor>,
     last_offset: f32,
@@ -123,6 +125,7 @@ impl App {
             layout: Layout::default(),
             pending_restore: None,
             pending_offset: None,
+            outline_pin: None,
             pending_heading: None,
             cur_anchor: None,
             last_offset: 0.0,
@@ -242,6 +245,7 @@ impl App {
     }
 
     pub fn open_file(&mut self, ctx: &egui::Context, path: &Path, heading: Option<String>) {
+        self.outline_pin = None;
         let path = clean(path);
         let text = match read_text(&path) {
             Ok(t) => t,
@@ -1287,8 +1291,19 @@ impl App {
             return;
         }
         let Some(f) = &self.file else { return };
-        let cur_block = self.cur_anchor.as_ref().map(|a| a.block).unwrap_or(0);
-        let cur_h = f.doc.headings.iter().rposition(|h| h.block <= cur_block);
+        // 현재 위치 헤딩: 화면 맨 위 조금 아래(읽는 줄)에 걸친 마지막 헤딩.
+        // 목차로 이동한 직후에는 (문서 끝이라 더 못 내려가는 경우 포함) 클릭한 헤딩을 그대로 강조
+        let probe = self.last_offset + 24.0;
+        let cur_h = match self.outline_pin {
+            Some((b, _)) => f.doc.headings.iter().position(|h| h.block == b),
+            None if self.layout.tops.len() > f.doc.headings.iter().map(|h| h.block).max().unwrap_or(0) => {
+                f.doc.headings.iter().rposition(|h| self.layout.tops[h.block] <= probe)
+            }
+            None => {
+                let cur_block = self.cur_anchor.as_ref().map(|a| a.block).unwrap_or(0);
+                f.doc.headings.iter().rposition(|h| h.block <= cur_block)
+            }
+        };
         let min_level = f.doc.headings.iter().map(|h| h.level).min().unwrap_or(1);
         let mut jump = None;
         let frame = egui::Frame::new().fill(self.theme.side).inner_margin(egui::Margin::symmetric(10, 10));
@@ -1333,6 +1348,7 @@ impl App {
         }
         if let Some(b) = jump {
             self.jump_to_block(b);
+            self.outline_pin = Some((b, None));
         }
     }
 
@@ -1568,6 +1584,12 @@ impl App {
                 self.cur_anchor = Some(a);
                 self.remember_current();
             }
+        }
+        // 목차 고정 해제: 이동이 끝난 위치를 기억해 두었다가, 사용자가 스크롤하면 풀기
+        match self.outline_pin {
+            Some((b, None)) if self.pending_offset.is_none() => self.outline_pin = Some((b, Some(offset))),
+            Some((_, Some(p))) if (offset - p).abs() > 1.0 => self.outline_pin = None,
+            _ => {}
         }
         self.last_offset = offset;
 

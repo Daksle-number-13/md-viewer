@@ -1,6 +1,6 @@
 [package]
 name = "md-viewer"
-version = "0.9.2"
+version = "0.9.3"
 edition = "2024"
 description = "가벼운 Markdown 전용 뷰어 (읽던 위치 기억 + 외부 수정 시 자동 새로고침)"
 

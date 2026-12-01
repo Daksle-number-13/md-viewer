@@ -115,7 +115,7 @@ Rust로 만든 가벼운 Markdown 전용 뷰어입니다. (실행 파일 이름�
 
 ## 설치 파일 만들기 (선택)
 
-Linux에서 `sudo apt install nsis` 후 저장소 루트에서 Windows용 exe를 빌드하고 `cd installer && makensis -DVERSION=0.9.2 setup.nsi`를 실행하면 `target/DAKSLE-MD-Reader-Setup-0.9.2.exe`가 만들어집니다.
+Linux에서 `sudo apt install nsis` 후 저장소 루트에서 Windows용 exe를 빌드하고 `cd installer && makensis -DVERSION=0.9.3 setup.nsi`를 실행하면 `target/DAKSLE-MD-Reader-Setup-0.9.3.exe`가 만들어집니다.
 
 ## 코드 구조 (나중에 기능을 추가할 때 참고)
 
