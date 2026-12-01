@@ -651,7 +651,8 @@ impl App {
         let hov = resp.hovered();
         let p = ui.painter();
         if hov {
-            let bg = if kind == 2 { egui::Color32::from_rgb(232, 17, 35) } else { style::mix(th.bar, th.strong, 0.12) };
+            // Fluent 2 / Windows 11 캡션 버튼: 46px 폭, 닫기는 #C42B1C
+            let bg = if kind == 2 { egui::Color32::from_rgb(196, 43, 28) } else { style::mix(th.bar, th.strong, 0.08) };
             p.rect_filled(rect, 0.0, bg);
         }
         let col = if kind == 2 && hov { egui::Color32::WHITE } else { th.text };
@@ -972,10 +973,10 @@ impl App {
                     let filter = self.tree_filter.trim().to_lowercase();
                     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                         if filter.is_empty() {
-                            tree_ui(ui, &v.tree, cur, self.reveal, &mut clicked);
+                            tree_ui(ui, &v.tree, cur, self.reveal, &mut clicked, &self.theme);
                         } else {
                             let mut n = 0;
-                            flat_ui(ui, &v.tree, &v.root, cur, &filter, &mut n, &mut clicked);
+                            flat_ui(ui, &v.tree, &v.root, cur, &filter, &mut n, &mut clicked, &self.theme);
                             if n == 0 {
                                 ui.label(egui::RichText::new("일치하는 파일 없음").weak());
                             }
@@ -1012,7 +1013,6 @@ impl App {
             return;
         }
         let Some(f) = &self.file else { return };
-        let accent = self.theme.accent;
         let cur_block = self.cur_anchor.as_ref().map(|a| a.block).unwrap_or(0);
         let cur_h = f.doc.headings.iter().rposition(|h| h.block <= cur_block);
         let min_level = f.doc.headings.iter().map(|h| h.level).min().unwrap_or(1);
@@ -1028,48 +1028,27 @@ impl App {
                 }
                 for (k, h) in f.doc.headings.iter().enumerate() {
                     let sel = cur_h == Some(k);
-                    ui.horizontal(|ui| {
-                        ui.add_space((h.level - min_level) as f32 * 14.0);
-                        // 이모지를 컬러 그림으로 보여주기 위해 글자 배치를 직접 만든다
-                        let color = if sel {
-                            accent
-                        } else if h.level == min_level {
-                            self.theme.strong
-                        } else {
-                            ui.visuals().widgets.inactive.text_color()
-                        };
-                        let font = egui::TextStyle::Button.resolve(ui.style());
-                        let tf = egui::TextFormat { font_id: font, color, ..Default::default() };
-                        let mut job = egui::text::LayoutJob::default();
-                        let pad = ui.spacing().button_padding;
-                        job.wrap.max_width = (ui.available_width() - pad.x * 2.0).max(20.0);
-                        job.wrap.max_rows = 1;
-                        job.wrap.break_anywhere = true;
-                        job.wrap.overflow_character = Some('…');
-                        let mut emojis = vec![];
-                        crate::render::append_with_emoji(&mut job, &h.text, &tf, &self.theme, &mut emojis);
-                        let galley = ui.fonts_mut(|f| f.layout_job(job));
-                        // 버튼을 직접 그린다: 글자 위치를 정확히 알아야 이모지 그림을 제자리에 얹을 수 있음
-                        let size = galley.size() + pad * 2.0;
-                        let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
-                        if ui.is_rect_visible(rect) {
-                            let vis = ui.style().interact_selectable(&resp, sel);
-                            if resp.hovered() {
-                                ui.painter().rect_filled(rect, vis.corner_radius, vis.weak_bg_fill);
-                            }
-                            let origin = rect.min + pad;
-                            ui.painter().galley(origin, galley.clone(), color);
-                            crate::render::paint_emojis(ui, &galley, origin, &emojis, &mut self.images);
-                        }
-                        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                        if sel {
-                            let rr = resp.rect;
-                            ui.painter().vline(rr.left() - 5.0, rr.y_range(), egui::Stroke::new(3.0_f32, self.theme.brand));
-                        }
-                        if resp.clicked() {
-                            jump = Some(h.block);
-                        }
-                    });
+                    // 이모지를 컬러 그림으로 보여주기 위해 글자 배치를 직접 만든다
+                    let color = if sel || h.level == min_level { self.theme.strong } else { ui.visuals().widgets.inactive.text_color() };
+                    let fam = if h.level == min_level { crate::render::bold_family() } else { egui::FontFamily::Proportional };
+                    let tf = egui::TextFormat { font_id: egui::FontId::new(14.0, fam), color, ..Default::default() };
+                    let indent = (h.level - min_level) as f32 * 14.0;
+                    let mut job = egui::text::LayoutJob::default();
+                    job.wrap.max_width = (ui.available_width() - 24.0 - indent).max(20.0);
+                    job.wrap.max_rows = 1;
+                    job.wrap.break_anywhere = true;
+                    job.wrap.overflow_character = Some('…');
+                    let mut emojis = vec![];
+                    crate::render::append_with_emoji(&mut job, &h.text, &tf, &self.theme, &mut emojis);
+                    let galley = ui.fonts_mut(|f| f.layout_job(job));
+                    let (resp, origin) = style::nav_item(ui, &galley, sel, indent, &self.theme);
+                    if ui.is_rect_visible(resp.rect) {
+                        ui.painter().galley(origin, galley.clone(), color);
+                        crate::render::paint_emojis(ui, &galley, origin, &emojis, &mut self.images);
+                    }
+                    if resp.clicked() {
+                        jump = Some(h.block);
+                    }
                 }
             });
         });
@@ -1086,7 +1065,7 @@ impl App {
     fn search_bar(&mut self, ui: &mut egui::Ui) {
         let mut changed = false;
         let mut step = None;
-        egui::Frame::new().fill(ui.visuals().faint_bg_color).corner_radius(8.0).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
+        egui::Frame::new().fill(ui.visuals().faint_bg_color).corner_radius(4.0).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label("🔍");
                 let r = ui.add(egui::TextEdit::singleline(&mut self.search.query).hint_text("문서에서 찾기  (Enter 다음 · Shift+Enter 이전 · Esc 닫기)").desired_width(340.0));
@@ -1185,8 +1164,8 @@ impl App {
             if self.file.is_some() && self.doc_end > self.viewport_h + 1.0 {
                 let r = ui.max_rect();
                 let pct = (self.last_offset / (self.doc_end - self.viewport_h).max(1.0)).clamp(0.0, 1.0);
-                let bar = egui::Rect::from_min_size(egui::pos2(r.left(), r.top() - 6.0), egui::vec2(r.width() * pct, 2.5));
-                ui.painter().rect_filled(bar, 0.0, self.theme.brand);
+                let bar = egui::Rect::from_min_size(egui::pos2(r.left(), r.top() - 6.0), egui::vec2(r.width() * pct, 3.0));
+                ui.painter().rect_filled(bar, egui::CornerRadius { nw: 0, sw: 0, ne: 2, se: 2 }, self.theme.brand);
             }
             if self.search.open {
                 ui.horizontal(|ui| {
@@ -1326,15 +1305,27 @@ fn fmt_num(n: usize) -> String {
     out
 }
 
+/// 트리의 파일 한 줄 (Fluent 2 내비게이션 항목 모양)
+fn file_item(ui: &mut egui::Ui, name: &str, sel: bool, th: &style::Palette) -> egui::Response {
+    let color = if sel { th.strong } else { ui.visuals().widgets.inactive.text_color() };
+    let w = (ui.available_width() - 24.0).max(20.0);
+    let galley = egui::WidgetText::from(format!("🗋 {name}")).into_galley(ui, Some(TextWrapMode::Truncate), w, egui::TextStyle::Button);
+    let (resp, origin) = style::nav_item(ui, &galley, sel, 0.0, th);
+    if ui.is_rect_visible(resp.rect) {
+        ui.painter().galley(origin, galley, color);
+    }
+    resp
+}
+
 /// 검색어가 있을 때: 트리 대신 이름이 맞는 파일만 평평하게 보여줌
-fn flat_ui(ui: &mut egui::Ui, node: &Node, root: &Path, cur: Option<&Path>, filter: &str, n: &mut usize, out: &mut Option<PathBuf>) {
+fn flat_ui(ui: &mut egui::Ui, node: &Node, root: &Path, cur: Option<&Path>, filter: &str, n: &mut usize, out: &mut Option<PathBuf>, th: &style::Palette) {
     for ch in &node.children {
         if ch.is_dir {
-            flat_ui(ui, ch, root, cur, filter, n, out);
+            flat_ui(ui, ch, root, cur, filter, n, out, th);
         } else if ch.name.to_lowercase().contains(filter) {
             *n += 1;
             let folder = ch.path.parent().and_then(|p| p.strip_prefix(root).ok()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-            let r = ui.selectable_label(cur == Some(ch.path.as_path()), format!("🗋 {}", ch.name));
+            let r = file_item(ui, &ch.name, cur == Some(ch.path.as_path()), th);
             let r = if folder.is_empty() { r } else { r.on_hover_text(folder) };
             if r.clicked() {
                 *out = Some(ch.path.clone());
@@ -1343,19 +1334,17 @@ fn flat_ui(ui: &mut egui::Ui, node: &Node, root: &Path, cur: Option<&Path>, filt
     }
 }
 
-fn tree_ui(ui: &mut egui::Ui, node: &Node, cur: Option<&Path>, reveal: bool, out: &mut Option<PathBuf>) {
+fn tree_ui(ui: &mut egui::Ui, node: &Node, cur: Option<&Path>, reveal: bool, out: &mut Option<PathBuf>, th: &style::Palette) {
     for ch in &node.children {
         if ch.is_dir {
             let contains = cur.is_some_and(|c| c.starts_with(&ch.path));
             // 파일을 새로 열면 그 파일이 들어 있는 폴더를 펼쳐서 보여줌
             let force = (reveal && contains).then_some(true);
-            egui::CollapsingHeader::new(format!("🗀 {}", ch.name)).id_salt(&ch.path).default_open(contains).open(force).show(ui, |ui| tree_ui(ui, ch, cur, reveal, out));
+            egui::CollapsingHeader::new(format!("🗀 {}", ch.name)).id_salt(&ch.path).default_open(contains).open(force).show(ui, |ui| tree_ui(ui, ch, cur, reveal, out, th));
         } else {
             let sel = cur == Some(ch.path.as_path());
-            let r = ui.selectable_label(sel, format!("🗋 {}", ch.name));
+            let r = file_item(ui, &ch.name, sel, th);
             if sel {
-                let rr = r.rect;
-                ui.painter().vline(rr.left() - 4.0, rr.y_range().shrink(3.0), egui::Stroke::new(3.0_f32, ui.visuals().warn_fg_color));
                 if reveal {
                     r.scroll_to_me(Some(egui::Align::Center));
                 }

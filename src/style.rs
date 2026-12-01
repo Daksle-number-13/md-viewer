@@ -146,14 +146,17 @@ pub fn apply(ctx: &egui::Context, p: &Palette) {
     v.hyperlink_color = p.accent;
     // 트리의 선택 표시 막대 등에서 쓰는 브랜드 색
     v.warn_fg_color = p.brand;
+    // 글자 선택 영역은 강조색, 목록 선택은 Fluent 식으로 무채색 바탕 + 노란 막대(nav_item)
     v.selection.bg_fill = mix(p.bg, p.accent, if p.dark { 0.35 } else { 0.22 });
     v.selection.stroke = Stroke::new(1.0_f32, p.strong);
-    v.window_corner_radius = CornerRadius::same(10);
-    v.menu_corner_radius = CornerRadius::same(10);
+    // Fluent 2 모서리: 창·메뉴(겹쳐 뜨는 것) 8px, 버튼 등 컨트롤 4px
+    v.window_corner_radius = CornerRadius::same(8);
+    v.menu_corner_radius = CornerRadius::same(8);
     v.window_shadow.color = Color32::from_black_alpha(if p.dark { 120 } else { 40 });
     v.popup_shadow.color = v.window_shadow.color;
 
-    let hover = mix(p.side, p.accent, if p.dark { 0.14 } else { 0.10 });
+    // Fluent 2 '은은한 채움(subtle fill)': 마우스를 올리면 무채색으로 살짝 밝게/어둡게
+    let hover = mix(p.side, if p.dark { Color32::WHITE } else { Color32::BLACK }, if p.dark { 0.06 } else { 0.04 });
     let w = &mut v.widgets;
     w.noninteractive.bg_stroke = Stroke::new(1.0_f32, p.border);
     w.noninteractive.fg_stroke = Stroke::new(1.0_f32, p.text);
@@ -167,27 +170,60 @@ pub fn apply(ctx: &egui::Context, p: &Palette) {
     w.hovered.bg_fill = hover;
     w.hovered.bg_stroke = Stroke::NONE;
     w.hovered.fg_stroke = Stroke::new(1.5_f32, p.strong);
-    w.active.weak_bg_fill = mix(p.side, p.accent, 0.3);
+    w.active.weak_bg_fill = mix(p.side, if p.dark { Color32::WHITE } else { Color32::BLACK }, if p.dark { 0.04 } else { 0.03 });
     w.active.bg_fill = w.active.weak_bg_fill;
     w.active.bg_stroke = Stroke::NONE;
     w.active.fg_stroke = Stroke::new(1.5_f32, p.strong);
     w.open.weak_bg_fill = hover;
     w.open.bg_stroke = Stroke::NONE;
     for x in [&mut w.noninteractive, &mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
-        x.corner_radius = CornerRadius::same(7);
+        x.corner_radius = CornerRadius::same(4);
     }
 
     let mut style = (*ctx.style()).clone();
     style.visuals = v;
+    // Fluent 2 간격: 4px 단위
     style.spacing.button_padding = egui::vec2(8.0, 4.0);
-    style.spacing.item_spacing = egui::vec2(6.0, 4.0);
-    style.spacing.menu_margin = egui::Margin::same(8);
+    style.spacing.item_spacing = egui::vec2(8.0, 4.0);
+    style.spacing.menu_margin = egui::Margin::same(4);
+    style.spacing.interact_size.y = 24.0;
     style.spacing.scroll.bar_width = 7.0;
     style.spacing.scroll.floating = true;
     style.text_styles.insert(TextStyle::Body, FontId::new(14.0, FontFamily::Proportional));
     style.text_styles.insert(TextStyle::Button, FontId::new(14.0, FontFamily::Proportional));
+    // Fluent 2 글자 단계: Caption 12, Body 14, Subtitle 20
     style.text_styles.insert(TextStyle::Small, FontId::new(12.0, FontFamily::Proportional));
+    style.text_styles.insert(TextStyle::Heading, FontId::new(20.0, FontFamily::Name("bold".into())));
     ctx.set_style(style);
     // Windows 제목 표시줄도 테마에 맞춤
     ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(if p.dark { egui::SystemTheme::Dark } else { egui::SystemTheme::Light }));
+}
+
+/// Fluent 2 내비게이션 항목: 행 전체 폭, 높이 32, 모서리 4,
+/// 선택되면 무채색 바탕 + 왼쪽에 3px 노란 막대(높이 16, 세로 가운데).
+/// 글자는 호출한 쪽에서 반환된 위치(origin)에 그린다. 반환: (응답, 글자 시작 위치)
+pub fn nav_item(ui: &mut egui::Ui, galley: &std::sync::Arc<egui::Galley>, sel: bool, indent: f32, th: &Palette) -> (egui::Response, egui::Pos2) {
+    let h = (galley.size().y + 12.0).max(32.0);
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click());
+    let origin = egui::pos2(rect.left() + 12.0 + indent, rect.center().y - galley.size().y / 2.0);
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let tone = if th.dark { Color32::WHITE } else { Color32::BLACK };
+        let fill = if sel {
+            Some(mix(th.side, tone, if th.dark { 0.08 } else { 0.05 }))
+        } else if resp.hovered() {
+            Some(mix(th.side, tone, if th.dark { 0.05 } else { 0.03 }))
+        } else {
+            None
+        };
+        if let Some(f) = fill {
+            p.rect_filled(rect, 4.0, f);
+        }
+        if sel {
+            let bar = egui::Rect::from_center_size(egui::pos2(rect.left() + 1.5, rect.center().y), egui::vec2(3.0, 16.0));
+            p.rect_filled(bar, 1.5, th.brand);
+        }
+    }
+    (resp.on_hover_cursor(egui::CursorIcon::PointingHand), origin)
 }

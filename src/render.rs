@@ -86,7 +86,7 @@ pub fn block_ui(ui: &mut Ui, b: &Block, rc: &mut Rc, idx: usize) -> Option<Strin
     let left = 14.0 + (b.quote - 1) as f32 * step;
     let r = egui::Frame::new()
         .fill(rc.th.quote_bg)
-        .corner_radius(egui::CornerRadius { nw: 0, sw: 0, ne: 8, se: 8 })
+        .corner_radius(egui::CornerRadius { nw: 0, sw: 0, ne: 4, se: 4 })
         .inner_margin(egui::Margin { left: left as i8, right: 12, top: 6, bottom: 6 })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -109,7 +109,8 @@ fn inner(ui: &mut Ui, b: &Block, rc: &mut Rc, idx: usize, color: Color32) -> Opt
     match &b.kind {
         Kind::Heading(l) => {
             let l = (*l as usize).clamp(1, 6);
-            let f = [2.15, 1.55, 1.25, 1.1, 1.0, 0.95][l - 1];
+            // Fluent 2 글자 단계 비율 (본문 14 기준: Title 28, Subtitle 20, Body Large 18, Body Strong 14, Caption 12)
+            let f = [2.0, 1.43, 1.29, 1.0, 1.0, 0.86][l - 1];
             let col = match l {
                 3 => rc.th.accent2,
                 6 => rc.th.dim,
@@ -146,10 +147,10 @@ fn inner(ui: &mut Ui, b: &Block, rc: &mut Rc, idx: usize, color: Color32) -> Opt
             };
             match l {
                 1 => {
-                    // H1: 짧은 강조색 막대
-                    let (r, _) = ui.allocate_exact_size(egui::vec2(width, size * 0.5), egui::Sense::hover());
-                    let bar = egui::Rect::from_min_size(r.left_top() + egui::vec2(0.0, size * 0.1), egui::vec2(size * 3.0, 3.5));
-                    ui.painter().rect_filled(bar, 2.0, rc.th.brand);
+                    // H1: 본문 폭 전체 2px 브랜드 노랑 밑줄
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(width, size * 0.6), egui::Sense::hover());
+                    let bar = egui::Rect::from_min_size(r.left_top() + egui::vec2(0.0, size * 0.1), egui::vec2(width, 2.0));
+                    ui.painter().rect_filled(bar, 0.0, rc.th.brand);
                 }
                 2 => {
                     let (r, _) = ui.allocate_exact_size(egui::vec2(width, size * 0.3), egui::Sense::hover());
@@ -192,7 +193,7 @@ fn inner(ui: &mut Ui, b: &Block, rc: &mut Rc, idx: usize, color: Color32) -> Opt
                         let h = size * 1.05;
                         let w = (g.size().x + size * 0.45).max(h);
                         let badge = egui::Rect::from_center_size(egui::pos2(rect.left() + size * 0.15 + w / 2.0, rect.center().y), egui::vec2(w, h));
-                        p.rect_filled(badge, h / 2.0, rc.th.accent);
+                        p.rect_filled(badge, 4.0, rc.th.accent);
                         // 글꼴마다 숫자 높이·기준선이 달라서, 실제 그려지는 잉크 영역의 가운데를 배지 가운데에 맞춘다
                         let ink = ink_rect(&g).unwrap_or(egui::Rect::from_min_size(egui::Pos2::ZERO, g.size()));
                         p.galley(badge.center() - ink.center().to_vec2(), g, rc.th.bg);
@@ -201,13 +202,13 @@ fn inner(ui: &mut Ui, b: &Block, rc: &mut Rc, idx: usize, color: Color32) -> Opt
                         let r = egui::Rect::from_center_size(c + egui::vec2(size * 0.15, 0.0), egui::vec2(size * 0.85, size * 0.85));
                         if *done {
                             // 완료: 초록 바탕 + 흰 체크
-                            p.rect_filled(r, 5.0, DONE);
+                            p.rect_filled(r, 4.0, DONE);
                             let pts = [r.left_center() + egui::vec2(r.width() * 0.2, 0.0), r.center_bottom() - egui::vec2(0.0, r.height() * 0.25), r.right_top() + egui::vec2(-r.width() * 0.2, r.height() * 0.25)];
                             p.line(pts.to_vec(), Stroke::new(2.2_f32, Color32::WHITE));
                         } else {
                             // 미완료: 브랜드 노랑 테두리
-                            p.rect_filled(r, 5.0, rc.th.brand.gamma_multiply(0.12));
-                            p.rect_stroke(r, 5.0, Stroke::new(1.8_f32, rc.th.brand), egui::StrokeKind::Inside);
+                            p.rect_filled(r, 4.0, rc.th.brand.gamma_multiply(0.12));
+                            p.rect_stroke(r, 4.0, Stroke::new(1.8_f32, rc.th.brand), egui::StrokeKind::Inside);
                         }
                     }
                     Marker::None => {}
@@ -228,7 +229,7 @@ fn inner(ui: &mut Ui, b: &Block, rc: &mut Rc, idx: usize, color: Color32) -> Opt
                 let r = egui::Frame::new()
                     .fill(rc.th.code_bg)
                     .stroke(Stroke::new(1.0_f32, mix(rc.th.border, rc.th.code_bg, 0.3)))
-                    .corner_radius(10.0)
+                    .corner_radius(4.0)
                     .inner_margin(egui::Margin { left: pad + 4, right: pad, top: pad, bottom: pad })
                     .show(ui, |ui| {
                         let w = ui.available_width();
@@ -244,7 +245,7 @@ fn inner(ui: &mut Ui, b: &Block, rc: &mut Rc, idx: usize, color: Color32) -> Opt
                     let p = ui.painter();
                     let g = p.layout_no_wrap(lang.to_uppercase(), FontId::new(size * 0.6, bold_family()), rc.th.accent);
                     let pill = egui::Rect::from_min_size(rect.right_top() + egui::vec2(-g.size().x - 22.0, 7.0), g.size() + egui::vec2(14.0, 4.0));
-                    p.rect_filled(pill, pill.height() / 2.0, rc.th.accent.gamma_multiply(0.16));
+                    p.rect_filled(pill, 4.0, rc.th.accent.gamma_multiply(0.16));
                     p.galley(pill.center() - g.size() / 2.0, g, rc.th.accent);
                 }
                 r.inner
@@ -269,7 +270,7 @@ fn inner(ui: &mut Ui, b: &Block, rc: &mut Rc, idx: usize, color: Color32) -> Opt
             let cw = ((width - 20.0 - ncols as f32 * size) / ncols as f32).max(size * 4.0);
             let mut act = None;
             let cw = cw - size * 0.2;
-            egui::Frame::new().stroke(Stroke::new(1.0_f32, rc.th.border)).corner_radius(8.0).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
+            egui::Frame::new().stroke(Stroke::new(1.0_f32, rc.th.border)).corner_radius(4.0).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
             egui::ScrollArea::horizontal().id_salt(("tbl", idx)).show(ui, |ui| {
                 egui::Grid::new(("grid", idx)).striped(true).spacing([size * 0.9, size * 0.45]).show(ui, |ui| {
                     for cell in header {
