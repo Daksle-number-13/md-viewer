@@ -4,4 +4,4 @@ Twemoji 컬러 이모지 그림
 Copyright 2019 Twitter, Inc and other contributors
 Graphics licensed under CC-BY 4.0: https://creativecommons.org/licenses/by/4.0/
 
-변경 사항: 원본 SVG를 48x48 PNG로 변환하고, 여러 개를 띠 모양 이미지로 묶어 색상 수를 줄였습니다(용량 절감).
+변경 사항: 피부색 변형을 뺀 이모지를 골라 원본 SVG를 48x48 PNG로 변환하고, 여러 개를 띠 모양 이미지로 묶어 색상 수를 줄였습니다(용량 절감).

@@ -1019,14 +1019,28 @@ impl App {
                     let sel = cur_h == Some(k);
                     ui.horizontal(|ui| {
                         ui.add_space((h.level - min_level) as f32 * 14.0);
-                        let mut t = egui::RichText::new(&h.text);
-                        if h.level == min_level {
-                            t = t.strong();
-                        }
-                        if sel {
-                            t = t.color(accent);
-                        }
-                        let resp = ui.add(egui::Button::new(t).frame(false).selected(sel));
+                        // 이모지를 컬러 그림으로 보여주기 위해 글자 배치를 직접 만든다
+                        let color = if sel {
+                            accent
+                        } else if h.level == min_level {
+                            self.theme.strong
+                        } else {
+                            ui.visuals().widgets.inactive.text_color()
+                        };
+                        let font = egui::TextStyle::Button.resolve(ui.style());
+                        let tf = egui::TextFormat { font_id: font, color, ..Default::default() };
+                        let mut job = egui::text::LayoutJob::default();
+                        let pad = ui.spacing().button_padding;
+                        job.wrap.max_width = (ui.available_width() - pad.x * 2.0).max(20.0);
+                        job.wrap.max_rows = 1;
+                        job.wrap.break_anywhere = true;
+                        job.wrap.overflow_character = Some('…');
+                        let mut emojis = vec![];
+                        crate::render::append_with_emoji(&mut job, &h.text, &tf, &self.theme, &mut emojis);
+                        let galley = ui.fonts_mut(|f| f.layout_job(job));
+                        let resp = ui.add(egui::Button::new(galley.clone()).frame(false).selected(sel));
+                        let origin = egui::pos2(resp.rect.left() + pad.x, resp.rect.center().y - galley.size().y / 2.0);
+                        crate::render::paint_emojis(ui, &galley, origin, &emojis, &mut self.images);
                         if sel {
                             let rr = resp.rect;
                             ui.painter().vline(rr.left() - 5.0, rr.y_range(), egui::Stroke::new(3.0_f32, self.theme.brand));
