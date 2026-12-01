@@ -17,6 +17,8 @@ struct Loaded {
     doc: Doc,
     hash: u64,
     chars: usize,
+    /// 원본 파일의 줄 수
+    lines: usize,
 }
 
 #[derive(Default)]
@@ -246,7 +248,7 @@ impl App {
         let p = path.to_string_lossy().into_owned();
         self.saved.push_recent(&p);
         self.saved.last_file = Some(p);
-        self.file = Some(Loaded { path, key, doc, hash: markdown::fnv1a(text.as_bytes()), chars: text.chars().filter(|c| !c.is_whitespace()).count() });
+        self.file = Some(Loaded { path, key, doc, hash: markdown::fnv1a(text.as_bytes()), chars: text.chars().filter(|c| !c.is_whitespace()).count(), lines: text.lines().count() });
         self.reload_due = None;
         self.reveal = true;
         self.refresh_search(false);
@@ -288,6 +290,7 @@ impl App {
         f.doc = markdown::parse(&text);
         f.hash = h;
         f.chars = text.chars().filter(|c| !c.is_whitespace()).count();
+        f.lines = text.lines().count();
         self.ver += 1;
         self.refresh_search(true);
         self.set_status("외부 변경 감지 → 자동 새로고침 (보던 위치 유지)");
@@ -944,7 +947,9 @@ impl App {
                         let pct = if self.doc_end <= self.viewport_h + 1.0 { 100.0 } else { (self.last_offset / max * 100.0).clamp(0.0, 100.0) };
                         ui.label(egui::RichText::new(format!("{pct:.0}%")).color(dim)).on_hover_text("읽은 위치");
                         ui.separator();
-                        ui.label(egui::RichText::new(format!("{} 자", fmt_num(f.chars))).color(dim));
+                        ui.label(egui::RichText::new(format!("{} 자", fmt_num(f.chars))).color(dim)).on_hover_text("글자 수 (공백 제외)");
+                        ui.separator();
+                        ui.label(egui::RichText::new(format!("{} 줄", fmt_num(f.lines))).color(dim)).on_hover_text("원본 파일의 줄 수");
                         ui.separator();
                         ui.label(egui::RichText::new(format!("{:.0}%", self.saved.zoom * 100.0)).color(dim)).on_hover_text("글자 크기 (Ctrl + 휠)");
                     }
