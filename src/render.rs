@@ -100,7 +100,34 @@ fn inner(ui: &mut Ui, b: &Block, rc: &mut Rc, idx: usize, color: Color32) -> Opt
                 _ => rc.th.strong,
             };
             ui.add_space(size * [1.0, 0.9, 0.5, 0.3, 0.2, 0.2][l - 1]);
-            let a = rich(ui, &b.spans, size * f, true, col, rc, &mut ord, width, Mode::Normal);
+            let fs = size * f;
+            let a = if (2..=4).contains(&l) {
+                // H2~H4 앞 표식: H2 굵은 막대, H3 마름모, H4 점
+                let mw = fs * 0.75;
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(mw, fs * 1.3), egui::Sense::hover());
+                    let c = egui::pos2(r.left() + fs * 0.18, r.center().y - fs * 0.2);
+                    let p = ui.painter();
+                    match l {
+                        2 => {
+                            let bar = egui::Rect::from_center_size(c, egui::vec2(fs * 0.16, fs * 0.82));
+                            p.rect_filled(bar, fs * 0.08, rc.th.accent);
+                            let tip = egui::Rect::from_min_size(bar.left_top(), egui::vec2(bar.width(), bar.height() * 0.32));
+                            p.rect_filled(tip, fs * 0.08, rc.th.brand);
+                        }
+                        3 => diamond(p, c, fs * 0.26, rc.th.accent2),
+                        _ => {
+                            p.circle_filled(c, fs * 0.15, mix(rc.th.accent, rc.th.bg, 0.25));
+                        }
+                    }
+                    let w = ui.available_width();
+                    rich(ui, &b.spans, fs, true, col, rc, &mut ord, w, Mode::Normal)
+                })
+                .inner
+            } else {
+                rich(ui, &b.spans, fs, true, col, rc, &mut ord, width, Mode::Normal)
+            };
             match l {
                 1 => {
                     // H1: 짧은 강조색 막대
@@ -119,31 +146,50 @@ fn inner(ui: &mut Ui, b: &Block, rc: &mut Rc, idx: usize, color: Color32) -> Opt
         Kind::Paragraph => rich(ui, &b.spans, size, false, color, rc, &mut ord, width, Mode::Normal),
         Kind::ListItem(m) => {
             let indent = (b.indent.max(1) - 1) as f32 * size * 1.5;
-            let mw = size * 1.5;
+            let mw = if matches!(m, Marker::Number(n) if *n >= 10) { size * 2.0 } else { size * 1.6 };
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 ui.add_space(indent);
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(mw, size * 1.5), egui::Sense::hover());
+                // 표식 높이를 첫 줄 높이에 맞춰 글자 가운데에 오게 함
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(mw, size * rc.line), egui::Sense::hover());
+                let rect = rect.translate(egui::vec2(0.0, -size * ((rc.line - 1.0) * 0.5 + 0.06)));
                 let c = rect.left_center() + egui::vec2(size * 0.4, 0.0);
                 let p = ui.painter();
                 match m {
                     Marker::Bullet => {
-                        if b.indent <= 1 {
-                            p.circle_filled(c, size * 0.15, rc.th.accent);
-                        } else {
-                            p.circle_stroke(c, size * 0.14, Stroke::new(1.3_f32, rc.th.accent));
+                        // 단계마다 모양과 색을 다르게: ● (후광) → ◆ → ○
+                        match b.indent {
+                            0 | 1 => {
+                                p.circle_filled(c, size * 0.27, rc.th.accent.gamma_multiply(0.22));
+                                p.circle_filled(c, size * 0.15, rc.th.accent);
+                            }
+                            2 => diamond(p, c, size * 0.22, rc.th.brand),
+                            _ => {
+                                p.circle_stroke(c, size * 0.13, Stroke::new(1.4_f32, rc.th.accent2));
+                            }
                         }
                     }
                     Marker::Number(n) => {
-                        p.text(rect.right_center() - egui::vec2(size * 0.35, 0.0), egui::Align2::RIGHT_CENTER, format!("{n}."), FontId::new(size * 0.95, bold_family()), rc.th.accent);
+                        // 번호 배지: 강조색 동그라미 안에 번호
+                        let font = FontId::new(size * 0.7, bold_family());
+                        let g = p.layout_no_wrap(n.to_string(), font, rc.th.bg);
+                        let h = size * 1.05;
+                        let w = (g.size().x + size * 0.45).max(h);
+                        let badge = egui::Rect::from_center_size(egui::pos2(rect.left() + size * 0.15 + w / 2.0, rect.center().y), egui::vec2(w, h));
+                        p.rect_filled(badge, h / 2.0, rc.th.accent);
+                        p.galley(badge.center() - g.size() / 2.0 + egui::vec2(0.0, size * 0.06), g, rc.th.bg);
                     }
                     Marker::Task(done) => {
-                        let r = egui::Rect::from_center_size(c + egui::vec2(size * 0.15, 0.0), egui::vec2(size * 0.8, size * 0.8));
-                        p.rect_stroke(r, 4.0, Stroke::new(1.5_f32, mix(rc.th.dim, rc.th.accent, 0.4)), egui::StrokeKind::Inside);
+                        let r = egui::Rect::from_center_size(c + egui::vec2(size * 0.15, 0.0), egui::vec2(size * 0.85, size * 0.85));
                         if *done {
-                            p.rect_filled(r, 4.0, rc.th.accent);
+                            // 완료: 초록 바탕 + 흰 체크
+                            p.rect_filled(r, 5.0, DONE);
                             let pts = [r.left_center() + egui::vec2(r.width() * 0.2, 0.0), r.center_bottom() - egui::vec2(0.0, r.height() * 0.25), r.right_top() + egui::vec2(-r.width() * 0.2, r.height() * 0.25)];
-                            p.line(pts.to_vec(), Stroke::new(2.0_f32, rc.th.bg));
+                            p.line(pts.to_vec(), Stroke::new(2.2_f32, Color32::WHITE));
+                        } else {
+                            // 미완료: 브랜드 노랑 테두리
+                            p.rect_filled(r, 5.0, rc.th.brand.gamma_multiply(0.12));
+                            p.rect_stroke(r, 5.0, Stroke::new(1.8_f32, rc.th.brand), egui::StrokeKind::Inside);
                         }
                     }
                     Marker::None => {}
@@ -176,7 +222,12 @@ fn inner(ui: &mut Ui, b: &Block, rc: &mut Rc, idx: usize, color: Color32) -> Opt
                 let stripe = egui::Rect::from_min_max(rect.left_top() + egui::vec2(1.0, 10.0), egui::pos2(rect.left() + 4.0, rect.bottom() - 10.0));
                 ui.painter().rect_filled(stripe, 2.0, mix(rc.th.accent, rc.th.code_bg, 0.35));
                 if !lang.is_empty() {
-                    ui.painter().text(rect.right_top() + egui::vec2(-10.0, 7.0), egui::Align2::RIGHT_TOP, lang.to_uppercase(), FontId::new(size * 0.62, bold_family()), rc.th.dim);
+                    // 언어 이름 배지 (강조색 바탕)
+                    let p = ui.painter();
+                    let g = p.layout_no_wrap(lang.to_uppercase(), FontId::new(size * 0.6, bold_family()), rc.th.accent);
+                    let pill = egui::Rect::from_min_size(rect.right_top() + egui::vec2(-g.size().x - 22.0, 7.0), g.size() + egui::vec2(14.0, 4.0));
+                    p.rect_filled(pill, pill.height() / 2.0, rc.th.accent.gamma_multiply(0.16));
+                    p.galley(pill.center() - g.size() / 2.0, g, rc.th.accent);
                 }
                 r.inner
             })
@@ -257,6 +308,45 @@ fn image_ui(ui: &mut Ui, src: &str, alt: &str, rc: &mut Rc, width: f32) -> Optio
         }
     }
     None
+}
+
+/// 완료 체크박스 색
+const DONE: Color32 = Color32::from_rgb(34, 197, 94);
+
+fn diamond(p: &egui::Painter, c: egui::Pos2, r: f32, col: Color32) {
+    let pts = vec![c + egui::vec2(0.0, -r), c + egui::vec2(r, 0.0), c + egui::vec2(0.0, r), c + egui::vec2(-r, 0.0)];
+    p.add(egui::Shape::convex_polygon(pts, col, Stroke::NONE));
+}
+
+/// 이모지·기호에 의미에 맞는 색을 준다 (egui 는 컬러 이모지를 못 그려서 글자색 하나로만 나옴)
+fn emoji_color(ch: char, th: &Theme) -> Option<Color32> {
+    let u = ch as u32;
+    let is_sym = matches!(u, 0x2600..=0x27BF | 0x2B00..=0x2BFF | 0x1F000..=0x1FAFF | 0x2190..=0x21FF | 0x2300..=0x23FF | 0x25A0..=0x25FF | 0x2139 | 0x203C | 0x2049 | 0x3297 | 0x3299);
+    if !is_sym {
+        return None;
+    }
+    let green = Color32::from_rgb(34, 197, 94);
+    let red = Color32::from_rgb(239, 68, 68);
+    let orange = Color32::from_rgb(249, 115, 22);
+    let blue = Color32::from_rgb(59, 130, 246);
+    let purple = Color32::from_rgb(168, 85, 247);
+    let pink = Color32::from_rgb(236, 72, 153);
+    let c = match ch {
+        '✅' | '✔' | '☑' | '🟢' | '💚' | '🆗' | '🌱' | '🍀' | '♻' | '👍' | '🙆' | '⭕' | '🔋' => green,
+        '❌' | '✖' | '✗' | '✘' | '⛔' | '🚫' | '🔴' | '❗' | '‼' | '⁉' | '🆘' | '🚨' | '🛑' | '❤' | '💔' | '🩸' | '👎' | '🙅' | '🐞' | '🐛' | '💥' => red,
+        '📌' | '📍' | '🎯' | '💘' | '🌸' | '🎀' => pink,
+        '🔥' | '🟠' | '🧡' | '⏰' | '⏳' | '⌛' | '🚧' | '📣' | '📢' => orange,
+        '🔵' | '💙' | 'ℹ' | '📘' | '🔗' | '💧' | '🧊' | '❄' | '🌊' | '🔎' | '🔍' | '💬' | '🗨' | '📧' | '✉' | '🛠' | '🔧' | '🔨' | '⚙' => blue,
+        '🟣' | '💜' | '🔮' | '❓' | '❔' | '🤔' | '🧠' | '🎓' => purple,
+        '📝' | '📄' | '📋' | '📑' | '🗒' | '📁' | '📂' | '🗂' | '📊' | '📈' | '📉' | '📅' | '📆' | '🗓' | '📎' | '🖇' | '📚' | '📖' | '✏' | '🖊' => th.accent2,
+        _ => th.brand, // ⚠ ⭐ 💡 ✨ ⚡ 🏆 🔔 🟡 등과 나머지 기호
+    };
+    Some(if th.dark { c } else { mix(c, Color32::BLACK, 0.12) })
+}
+
+/// 이모지 변형 선택자(U+FE0F 등)와 연결자(ZWJ): 그릴 글리프가 없어 네모로 보이므로 숨긴다
+fn is_invisible_mod(ch: char) -> bool {
+    matches!(ch as u32, 0xFE0E | 0xFE0F | 0x200D | 0x1F3FB..=0x1F3FF)
 }
 
 pub fn percent_decode(s: &str) -> String {
@@ -351,7 +441,32 @@ fn rich(ui: &mut Ui, spans: &[Span], size: f32, all_bold: bool, color: Color32, 
                 }
                 *ord += 1;
             }
-            job.append(seg, 0.0, ff);
+            if mode == Mode::CodeBlock || sp.code {
+                job.append(seg, 0.0, ff);
+                continue;
+            }
+            // 이모지·기호는 따로 색칠 (글자 수는 유지해야 링크 위치가 맞으므로 숨길 글자는 투명하게)
+            let mut start = 0;
+            for (i, ch) in seg.char_indices() {
+                let ec = if is_invisible_mod(ch) { Some(Color32::TRANSPARENT) } else { emoji_color(ch, rc.th) };
+                if let Some(ec) = ec {
+                    if i > start {
+                        job.append(&seg[start..i], 0.0, ff.clone());
+                    }
+                    let mut ef = ff.clone();
+                    ef.color = ec;
+                    if is_invisible_mod(ch) {
+                        // 폭 0 공백으로 대체
+                        job.append("\u{200B}", 0.0, ef);
+                    } else {
+                        job.append(&seg[i..i + ch.len_utf8()], 0.0, ef);
+                    }
+                    start = i + ch.len_utf8();
+                }
+            }
+            if start < seg.len() {
+                job.append(&seg[start..], 0.0, ff);
+            }
         }
         let n = sp.text.chars().count();
         if let Some(l) = &sp.link {

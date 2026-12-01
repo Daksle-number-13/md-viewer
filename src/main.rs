@@ -30,7 +30,7 @@ fn main() -> eframe::Result<()> {
         egui::IconData { width: i.width(), height: i.height(), rgba: i.into_raw() }
     });
     let mut vb = egui::ViewportBuilder::default()
-        .with_title("MD Viewer")
+        .with_title("DAKSLE MD Reader")
         .with_inner_size(size)
         .with_min_inner_size([480.0, 320.0])
         .with_drag_and_drop(true)
@@ -51,7 +51,7 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
     eframe::run_native(
-        "MD Viewer",
+        "DAKSLE MD Reader",
         opts,
         Box::new(move |cc| {
             // 보정 없이 먼저 설치하고, 첫 화면에서 기준선을 측정해 다시 설치함 (app.rs)

@@ -231,7 +231,7 @@ impl App {
         self.images.clear();
         self.ver += 1;
         let name = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!("{name} - MD Viewer")));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!("{name} - DAKSLE MD Reader")));
         let p = path.to_string_lossy().into_owned();
         self.saved.push_recent(&p);
         self.saved.last_file = Some(p);
@@ -692,7 +692,7 @@ impl App {
                     // 밝은 바탕에서는 노란 배지 + 진한 글자로 (노란 글자는 잘 안 보임)
                     ui.label(egui::RichText::new(" DAKSLE ").strong().size(13.0).color(egui::Color32::from_rgb(26, 28, 32)).background_color(style::BRAND));
                 }
-                ui.label(egui::RichText::new("MD Viewer").size(13.0).color(self.theme.dim));
+                ui.label(egui::RichText::new("MD Reader").size(13.0).color(self.theme.dim));
                 ui.add_space(6.0);
                 ui.separator();
                 if Self::icon_btn(ui, "☰", self.saved.show_tree, "폴더 트리 보이기/숨기기 (Ctrl+B)").clicked() {
@@ -1102,7 +1102,7 @@ impl App {
                 ui.add(egui::Image::new((t.id(), egui::vec2(72.0, 72.0))));
                 ui.add_space(10.0);
             }
-            ui.label(egui::RichText::new("MD Viewer").size(32.0).strong());
+            ui.label(egui::RichText::new("DAKSLE MD Reader").size(32.0).strong());
             let (r, _) = ui.allocate_exact_size(egui::vec2(48.0, 6.0), egui::Sense::hover());
             ui.painter().rect_filled(egui::Rect::from_center_size(r.center(), egui::vec2(48.0, 3.5)), 2.0, self.theme.brand);
             ui.add_space(4.0);
