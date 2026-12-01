@@ -190,13 +190,31 @@ fn inner(ui: &mut Ui, b: &Block, rc: &mut Rc, idx: usize, color: Color32) -> Opt
                         // 번호 배지: 강조색 동그라미 안에 번호
                         let font = FontId::new(size * 0.7, bold_family());
                         let g = p.layout_no_wrap(n.to_string(), font, rc.th.bg);
-                        let h = size * 1.05;
-                        let w = (g.size().x + size * 0.45).max(h);
-                        let badge = egui::Rect::from_center_size(egui::pos2(rect.left() + size * 0.15 + w / 2.0, rect.center().y), egui::vec2(w, h));
+                        // 가운데 맞춤 기준 (화면 배율 100/125/150% 모두 물리 픽셀 단위로 계산):
+                        //  - 가로: 글자 폭(advance). 숫자는 글꼴 디자이너가 폭 안에서 눈으로 보기에 가운데가 되도록
+                        //    배치하므로, 잉크 기준으로 맞추면 '1'·'4'처럼 한쪽이 무거운 숫자가 오히려 치우쳐 보인다.
+                        //  - 세로: '0'의 잉크 높이(숫자 높이). 숫자마다 달라지지 않고 글꼴 기준선 차이도 흡수한다.
+                        //  - 배지와 글자의 픽셀 크기 차이가 짝수가 되게 배지를 1px 조정해 반 픽셀 어긋남을 없앤다.
+                        let ppp = ui.ctx().pixels_per_point();
+                        let g0 = p.layout_no_wrap("0".into(), FontId::new(size * 0.7, bold_family()), rc.th.bg);
+                        let ink0 = ink_rect(&g0).unwrap_or(egui::Rect::from_min_size(egui::Pos2::ZERO, g0.size()));
+                        let adv_w = (g.size().x * ppp).round();
+                        let dig_h = (ink0.height() * ppp).round();
+                        let mut h_px = (size * 1.05 * ppp).round();
+                        let mut w_px = (adv_w + (size * 0.45 * ppp).round()).max(h_px);
+                        if (h_px - dig_h) as i32 % 2 != 0 {
+                            h_px += 1.0;
+                        }
+                        if (w_px - adv_w) as i32 % 2 != 0 {
+                            w_px += 1.0;
+                        }
+                        let left_px = ((rect.left() + size * 0.15) * ppp).round();
+                        let top_px = (rect.center().y * ppp - h_px / 2.0).round();
+                        let badge = egui::Rect::from_min_size(egui::pos2(left_px / ppp, top_px / ppp), egui::vec2(w_px / ppp, h_px / ppp));
                         p.rect_filled(badge, 4.0, rc.th.accent);
-                        // 글꼴마다 숫자 높이·기준선이 달라서, 실제 그려지는 잉크 영역의 가운데를 배지 가운데에 맞춘다
-                        let ink = ink_rect(&g).unwrap_or(egui::Rect::from_min_size(egui::Pos2::ZERO, g.size()));
-                        p.galley(badge.center() - ink.center().to_vec2(), g, rc.th.bg);
+                        let ox = left_px + (w_px - adv_w) / 2.0;
+                        let oy = top_px + (h_px - dig_h) / 2.0 - (ink0.min.y * ppp).round();
+                        p.galley(egui::pos2(ox / ppp, oy / ppp), g, rc.th.bg);
                     }
                     Marker::Task(done) => {
                         let r = egui::Rect::from_center_size(c + egui::vec2(size * 0.15, 0.0), egui::vec2(size * 0.85, size * 0.85));
