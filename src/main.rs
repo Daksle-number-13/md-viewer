@@ -3,6 +3,7 @@
 
 mod app;
 mod assoc;
+mod emoji_data;
 mod fonts;
 mod ipc;
 mod markdown;

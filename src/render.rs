@@ -16,11 +16,28 @@ use crate::style::mix;
 #[derive(Default)]
 pub struct Images {
     map: HashMap<PathBuf, Option<egui::TextureHandle>>,
+    /// 컬러 이모지 텍스처 (쓴 것만 하나씩 만들어 보관, 문서를 바꿔도 유지)
+    emoji: HashMap<u32, egui::TextureHandle>,
 }
 
 impl Images {
     pub fn clear(&mut self) {
         self.map.clear();
+    }
+    /// 컬러 이모지 그림. 해당 띠 이미지만 풀어서 한 칸을 잘라 텍스처로 만든다
+    fn emoji(&mut self, ctx: &egui::Context, cp: u32) -> Option<egui::TextureHandle> {
+        use crate::emoji_data::{CELL, CODES, PER_STRIP, STRIPS};
+        if let Some(t) = self.emoji.get(&cp) {
+            return Some(t.clone());
+        }
+        let i = CODES.binary_search(&cp).ok()?;
+        let strip = image::load_from_memory(STRIPS[i / PER_STRIP]).ok()?.into_rgba8();
+        let x = (i % PER_STRIP) as u32 * CELL;
+        let cell = image::imageops::crop_imm(&strip, x, 0, CELL, CELL).to_image();
+        let ci = egui::ColorImage::from_rgba_unmultiplied([CELL as usize, CELL as usize], &cell);
+        let t = ctx.load_texture(format!("emoji-{cp:x}"), ci, egui::TextureOptions::LINEAR);
+        self.emoji.insert(cp, t.clone());
+        Some(t)
     }
     fn get(&mut self, ctx: &egui::Context, p: &Path) -> Option<egui::TextureHandle> {
         self.map
@@ -344,6 +361,13 @@ fn emoji_color(ch: char, th: &Theme) -> Option<Color32> {
     Some(if th.dark { c } else { mix(c, Color32::BLACK, 0.12) })
 }
 
+/// 컬러 그림이 있는 이모지인지 (기호 범위 안에서만 찾음: 일반 글자·화살표 등은 제외)
+fn has_color_emoji(ch: char) -> bool {
+    let u = ch as u32;
+    matches!(u, 0x2600..=0x27BF | 0x2B00..=0x2BFF | 0x1F000..=0x1FAFF | 0x231A..=0x23FF | 0x203C | 0x2049 | 0x2139 | 0x24C2 | 0x25AA..=0x25FE | 0x2934 | 0x2935 | 0x3030 | 0x303D | 0x3297 | 0x3299)
+        && crate::emoji_data::CODES.binary_search(&u).is_ok()
+}
+
 /// 이모지 변형 선택자(U+FE0F 등)와 연결자(ZWJ): 그릴 글리프가 없어 네모로 보이므로 숨긴다
 fn is_invisible_mod(ch: char) -> bool {
     matches!(ch as u32, 0xFE0E | 0xFE0F | 0x200D | 0x1F3FB..=0x1F3FF)
@@ -425,6 +449,8 @@ fn rich(ui: &mut Ui, spans: &[Span], size: f32, all_bold: bool, color: Color32, 
     let mut job = LayoutJob::default();
     job.wrap.max_width = width.max(10.0);
     let mut links: Vec<(usize, usize, &str)> = vec![];
+    // 컬러 그림을 얹을 이모지: (글자 위치, 코드포인트, 글자 크기)
+    let mut emojis: Vec<(usize, u32, f32)> = vec![];
     let mut chars = 0usize;
     for sp in spans {
         let line = if all_bold { 1.3 } else { rc.line };
@@ -446,9 +472,15 @@ fn rich(ui: &mut Ui, spans: &[Span], size: f32, all_bold: bool, color: Color32, 
                 continue;
             }
             // 이모지·기호는 따로 색칠 (글자 수는 유지해야 링크 위치가 맞으므로 숨길 글자는 투명하게)
+            // 컬러 그림이 있는 이모지는 투명하게 자리만 잡고, 다 그린 뒤 그 위에 그림을 얹는다
+            let base = job.text.chars().count();
             let mut start = 0;
-            for (i, ch) in seg.char_indices() {
-                let ec = if is_invisible_mod(ch) { Some(Color32::TRANSPARENT) } else { emoji_color(ch, rc.th) };
+            for (ci, (i, ch)) in seg.char_indices().enumerate() {
+                let color_img = has_color_emoji(ch);
+                if color_img {
+                    emojis.push((base + ci, ch as u32, ff.font_id.size));
+                }
+                let ec = if is_invisible_mod(ch) || color_img { Some(Color32::TRANSPARENT) } else { emoji_color(ch, rc.th) };
                 if let Some(ec) = ec {
                     if i > start {
                         job.append(&seg[start..i], 0.0, ff.clone());
@@ -479,6 +511,20 @@ fn rich(ui: &mut Ui, spans: &[Span], size: f32, all_bold: bool, color: Color32, 
     }
     let galley = ui.fonts_mut(|f| f.layout_job(job));
     let resp = ui.add(egui::Label::new(galley.clone()));
+    if !emojis.is_empty() && ui.is_rect_visible(resp.rect) {
+        for (ci, cp, fs) in emojis {
+            let Some(t) = rc.images.emoji(ui.ctx(), cp) else { continue };
+            let a = galley.pos_from_cursor(CCursor::new(ci));
+            let b = galley.pos_from_cursor(CCursor::new(ci + 1));
+            // 글자 폭 가운데, 글자 높이 가운데에 글자 크기로
+            let w = if (b.min.y - a.min.y).abs() < 1.0 { b.min.x - a.min.x } else { fs };
+            let s = fs;
+            let cx = resp.rect.min.x + a.min.x + w / 2.0;
+            let cy = resp.rect.min.y + a.min.y + fs * 0.56;
+            let r = egui::Rect::from_center_size(egui::pos2(cx, cy), egui::vec2(s, s));
+            ui.painter().image(t.id(), r, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+        }
+    }
     if links.is_empty() {
         return None;
     }
