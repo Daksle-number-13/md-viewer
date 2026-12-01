@@ -13,6 +13,8 @@ mod state;
 mod style;
 mod vault;
 mod watcher;
+#[cfg(windows)]
+mod winsnap;
 
 use eframe::egui;
 use std::path::PathBuf;

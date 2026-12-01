@@ -68,6 +68,8 @@ pub struct App {
     doc_end: f32,
     logo: Option<egui::TextureHandle>,
     fullscreen: bool,
+    #[cfg(windows)]
+    snap: crate::winsnap::Snap,
 }
 
 /// 경로를 비교 가능한 형태로 통일 (Windows 의 \\?\ 접두어 제거, 대소문자 무시)
@@ -132,6 +134,15 @@ impl App {
                 ctx.load_texture("logo", ci, egui::TextureOptions::LINEAR)
             }),
             fullscreen: false,
+            #[cfg(windows)]
+            snap: {
+                use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                let h = cc.window_handle().ok().and_then(|w| match w.as_raw() {
+                    RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
+                    _ => None,
+                });
+                crate::winsnap::Snap::new(h.unwrap_or(0))
+            },
         };
         match arg {
             Some(p) if p.is_dir() => app.open_vault(ctx, &p),
@@ -1357,6 +1368,8 @@ impl eframe::App for App {
             ctx.request_discard("font calibration");
         }
         self.handle_events(ctx);
+        #[cfg(windows)]
+        self.snap.tick(ctx);
         self.shortcuts(ctx);
         self.top_bar(ctx);
         self.status_bar(ctx);

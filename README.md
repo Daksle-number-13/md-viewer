@@ -36,7 +36,7 @@ Rust로 만든 가벼운 Markdown 전용 뷰어입니다. (실행 파일 이름�
 
 ## 사용법 (Windows)
 
-1. `md-viewer-windows.zip`을 내려받습니다.
+1. `daksle-md-reader-windows.zip`을 내려받습니다.
 2. **압축을 풀기 전에 차단 해제를 먼저 합니다.** zip 파일을 우클릭하고 **속성**을 엽니다. **일반** 탭 아래쪽 "보안: 이 파일은 다른 컴퓨터로부터 받은 것이므로…" 옆의 **차단 해제** 칸에 체크하고 **확인**을 누릅니다.
    - 이 항목이 보이지 않으면 이미 차단이 풀린 상태이므로 넘어가면 됩니다.
 3. 압축을 풀고 `md-viewer.exe`를 원하는 폴더(예: `C:\Tools\MdViewer\`)에 둡니다.
@@ -97,6 +97,7 @@ Rust로 만든 가벼운 Markdown 전용 뷰어입니다. (실행 파일 이름�
 | `src/watcher.rs` | 파일 변경 감시 (notify) |
 | `src/assoc.rs` | Windows .md 연결 등록 (HKCU 레지스트리) |
 | `src/style.rs` | 색상, 여백 등 화면 스타일 |
+| `src/winsnap.rs` | Win+방향키 창 이동 보정 (Windows가 처리하지 못했을 때 직접 처리) |
 | `src/ipc.rs` | 창 하나로 열기 (127.0.0.1 로컬 연결) |
 | `build.rs`, `assets/` | 앱 아이콘 |
 
