@@ -38,6 +38,9 @@ pub struct Saved {
     pub outline_w: f32,
     /// 본문 글꼴: 0 마비노기 클래식(내장), 1 맑은 고딕(시스템)
     pub font: u8,
+    /// 열린 탭(파일 경로)과 현재 탭 번호
+    pub tabs: Vec<String>,
+    pub tab: usize,
 }
 
 impl Default for Saved {
@@ -62,6 +65,8 @@ impl Default for Saved {
             light_theme: 3,
             outline_w: 230.0,
             font: 0,
+            tabs: vec![],
+            tab: 0,
         }
     }
 }

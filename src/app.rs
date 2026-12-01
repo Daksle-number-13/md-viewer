@@ -72,6 +72,15 @@ pub struct App {
     fullscreen: bool,
     #[cfg(windows)]
     snap: crate::winsnap::Snap,
+    /// 열린 탭 (파일 경로)과 현재 탭
+    tabs: Vec<PathBuf>,
+    tab: usize,
+    /// 다음 open_file 을 새 탭으로 열지 (Ctrl+클릭, 가운데 클릭 등)
+    want_new_tab: bool,
+    /// 폴더 전체 검색
+    gs: crate::gsearch::GSearch,
+    /// 파일을 연 뒤 이동할 '문서 안 찾기' 결과 번호
+    pending_match: Option<usize>,
 }
 
 /// 경로를 비교 가능한 형태로 통일 (Windows 의 \\?\ 접두어 제거, 대소문자 무시)
@@ -145,6 +154,11 @@ impl App {
                 });
                 crate::winsnap::Snap::new(h.unwrap_or(0))
             },
+            tabs: vec![],
+            tab: 0,
+            want_new_tab: false,
+            gs: Default::default(),
+            pending_match: None,
         };
         match arg {
             Some(p) if p.is_dir() => app.open_vault(ctx, &p),
@@ -153,7 +167,13 @@ impl App {
                 if let Some(v) = app.saved.vault.clone().map(PathBuf::from).filter(|p| p.is_dir()) {
                     app.open_vault(ctx, &v);
                 }
-                if let Some(f) = app.saved.last_file.clone().map(PathBuf::from).filter(|p| p.is_file()) {
+                // 지난번에 열려 있던 탭 복원 (없는 파일은 뺌)
+                let tabs: Vec<PathBuf> = app.saved.tabs.iter().map(PathBuf::from).filter(|p| p.is_file()).collect();
+                if !tabs.is_empty() {
+                    let active = tabs.get(app.saved.tab).cloned().unwrap_or_else(|| tabs[0].clone());
+                    app.tabs = tabs.iter().map(|p| clean(p)).collect();
+                    app.open_file(ctx, &active, None);
+                } else if let Some(f) = app.saved.last_file.clone().map(PathBuf::from).filter(|p| p.is_file()) {
                     app.open_file(ctx, &f, None);
                 }
             }
@@ -236,6 +256,18 @@ impl App {
             }
         }
         let key = key_of(&path);
+        // 탭: 이미 열려 있으면 그 탭으로, 아니면 새 탭(요청 시) 또는 현재 탭 자리에 연다
+        match self.tabs.iter().position(|t| key_of(t) == key) {
+            Some(i) => self.tab = i,
+            None if self.want_new_tab || self.tabs.is_empty() => {
+                let at = if self.tabs.is_empty() { 0 } else { self.tab + 1 };
+                self.tabs.insert(at, path.clone());
+                self.tab = at;
+            }
+            None => self.tabs[self.tab] = path.clone(),
+        }
+        self.want_new_tab = false;
+        self.save_tabs();
         let doc = markdown::parse(&text);
         self.pending_restore = if heading.is_none() { self.saved.files.get(&key).map(|f| f.anchor.clone()) } else { None };
         self.pending_heading = heading;
@@ -254,6 +286,56 @@ impl App {
         self.refresh_search(false);
         self.mark_dirty();
         self.rebuild_watch(ctx);
+    }
+
+    fn save_tabs(&mut self) {
+        self.saved.tabs = self.tabs.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        self.saved.tab = self.tab;
+        self.mark_dirty();
+    }
+
+    /// 새 탭으로 열기
+    fn open_new_tab(&mut self, ctx: &egui::Context, path: &Path) {
+        self.want_new_tab = true;
+        self.open_file(ctx, path, None);
+        self.want_new_tab = false;
+    }
+
+    /// i 번째 탭 닫기 (현재 탭이면 옆 탭으로 이동)
+    fn close_tab(&mut self, ctx: &egui::Context, i: usize) {
+        if i >= self.tabs.len() {
+            return;
+        }
+        if i == self.tab {
+            self.remember_current();
+        }
+        self.tabs.remove(i);
+        if self.tabs.is_empty() {
+            self.tab = 0;
+            self.file = None;
+            self.cur_anchor = None;
+            self.search.matches.clear();
+            self.saved.last_file = None;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title("DAKSLE MD Reader".into()));
+            self.save_tabs();
+            self.rebuild_watch(ctx);
+            return;
+        }
+        if i < self.tab || (i == self.tab && self.tab >= self.tabs.len()) {
+            self.tab = self.tab.saturating_sub(1);
+        }
+        if i == self.tab || self.file.as_ref().is_none_or(|f| key_of(&self.tabs[self.tab]) != f.key) {
+            let p = self.tabs[self.tab].clone();
+            self.open_file(ctx, &p, None);
+        }
+        self.save_tabs();
+    }
+
+    fn switch_tab(&mut self, ctx: &egui::Context, i: usize) {
+        if i < self.tabs.len() && i != self.tab {
+            let p = self.tabs[i].clone();
+            self.open_file(ctx, &p, None);
+        }
     }
 
     /// 외부에서 파일이 바뀌었을 때: 다시 읽고, 보던 위치(앵커)를 그대로 복원
@@ -416,7 +498,7 @@ impl App {
                 d = d.set_directory(&v.root);
             }
             if let Some(p) = d.pick_file() {
-                self.open_file(ctx, &p, None);
+                self.open_new_tab(ctx, &p);
             }
         }
         #[cfg(not(windows))]
@@ -500,7 +582,7 @@ impl App {
             if p.is_dir() {
                 self.open_vault(ctx, &p);
             } else {
-                self.open_file(ctx, &p, None);
+                self.open_new_tab(ctx, &p);
             }
         }
 
@@ -516,8 +598,18 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             match p {
                 Some(p) if p.is_dir() => self.open_vault(ctx, &p),
-                Some(p) => self.open_file(ctx, &p, None),
+                Some(p) => self.open_new_tab(ctx, &p),
                 None => {}
+            }
+        }
+        self.gs.poll();
+        if let Some(t) = self.gs.due {
+            if Instant::now() >= t {
+                if let Some(v) = &self.vault {
+                    self.gs.start(&v.root, &v.tree, ctx);
+                }
+            } else {
+                ctx.request_repaint_after(t - Instant::now());
             }
         }
 
@@ -564,10 +656,47 @@ impl App {
         if f11 {
             self.toggle_fullscreen(ctx);
         }
-        let (open, folder, find, zin, zout, z0, f3, sf3, esc, zd) = ctx.input_mut(|i| {
+        // 탭: Ctrl+W 닫기, Ctrl+Tab / Ctrl+Shift+Tab 다음·이전, Ctrl+1~9 바로 가기
+        // 폴더 전체 검색: Ctrl+Shift+F
+        let (cw, _, pt, gsf, num) = ctx.input_mut(|i| {
+            let num = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9]
+                .iter()
+                .position(|k| i.consume_key(Modifiers::COMMAND, *k));
+            (
+                i.consume_key(Modifiers::COMMAND, Key::W),
+                // Shift 조합을 먼저 확인해야 Ctrl+Tab/Ctrl+F 가 가로채지 않음
+                false,
+                i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Tab),
+                i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::F),
+                num,
+            )
+        });
+        if cw && !self.tabs.is_empty() {
+            self.close_tab(ctx, self.tab);
+        }
+        let nt = !pt && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Tab));
+        let n = self.tabs.len();
+        if n > 1 && nt {
+            self.switch_tab(ctx, (self.tab + 1) % n);
+        }
+        if n > 1 && pt {
+            self.switch_tab(ctx, (self.tab + n - 1) % n);
+        }
+        if let Some(k) = num {
+            // Ctrl+9 는 마지막 탭
+            let i = if k == 8 { n.saturating_sub(1) } else { k };
+            self.switch_tab(ctx, i);
+        }
+        if gsf {
+            self.saved.show_tree = true;
+            self.gs.active = true;
+            self.gs.focus = true;
+        }
+        // Shift 조합을 먼저 확인 (Ctrl+O 가 Ctrl+Shift+O 를 가로채지 않도록)
+        let folder = ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::O));
+        let (open, find, zin, zout, z0, f3, sf3, esc, zd) = ctx.input_mut(|i| {
             (
                 i.consume_key(Modifiers::COMMAND, Key::O),
-                i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::O),
                 i.consume_key(Modifiers::COMMAND, Key::F),
                 i.consume_key(Modifiers::COMMAND, Key::Plus) || i.consume_key(Modifiers::COMMAND, Key::Equals),
                 i.consume_key(Modifiers::COMMAND, Key::Minus),
@@ -928,6 +1057,77 @@ impl App {
         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
     }
 
+    /// 탭 막대 (Fluent 스타일: 선택 탭은 본문 색으로 이어지고 아래에 노란 막대)
+    fn tab_bar(&mut self, ctx: &egui::Context) {
+        if self.tabs.is_empty() {
+            return;
+        }
+        let mut switch = None;
+        let mut close = None;
+        let th = self.theme.clone();
+        let frame = egui::Frame::new().fill(th.bar).inner_margin(egui::Margin { left: 6, right: 6, top: 4, bottom: 0 });
+        egui::TopBottomPanel::top("tabs").exact_height(36.0).frame(frame).show_separator_line(false).show(ctx, |ui| {
+            egui::ScrollArea::horizontal().auto_shrink([false, true]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    for (i, p) in self.tabs.iter().enumerate() {
+                        let sel = i == self.tab;
+                        let name = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                        let font = egui::FontId::new(13.0, if sel { crate::render::bold_family() } else { egui::FontFamily::Proportional });
+                        let col = if sel { th.strong } else { th.dim };
+                        let galley = ui.painter().layout(name, font, col, 180.0);
+                        let galley = if galley.rows.len() > 1 {
+                            let mut job = egui::text::LayoutJob::simple_singleline(p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), egui::FontId::new(13.0, egui::FontFamily::Proportional), col);
+                            job.wrap.max_width = 180.0;
+                            job.wrap.max_rows = 1;
+                            job.wrap.break_anywhere = true;
+                            job.wrap.overflow_character = Some('…');
+                            ui.fonts_mut(|f| f.layout_job(job))
+                        } else {
+                            galley
+                        };
+                        let w = galley.size().x + 12.0 + 26.0;
+                        let (rect, resp) = ui.allocate_exact_size(egui::vec2(w.max(90.0), 32.0), egui::Sense::click());
+                        let close_r = egui::Rect::from_center_size(egui::pos2(rect.right() - 15.0, rect.center().y), egui::vec2(20.0, 20.0));
+                        let over_close = ui.input(|i| i.pointer.hover_pos()).is_some_and(|pp| close_r.contains(pp));
+                        let painter = ui.painter();
+                        let tone = if th.dark { egui::Color32::WHITE } else { egui::Color32::BLACK };
+                        let top_round = egui::CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 };
+                        if sel {
+                            painter.rect_filled(rect, top_round, th.bg);
+                            let bar = egui::Rect::from_min_size(egui::pos2(rect.left() + 8.0, rect.bottom() - 3.0), egui::vec2(rect.width() - 16.0, 3.0));
+                            painter.rect_filled(bar, 1.5, th.brand);
+                        } else if resp.hovered() {
+                            painter.rect_filled(rect, top_round, style::mix(th.bar, tone, if th.dark { 0.06 } else { 0.04 }));
+                        }
+                        painter.galley(egui::pos2(rect.left() + 12.0, rect.center().y - galley.size().y / 2.0), galley, col);
+                        // 닫기 ×: 선택 탭이나 마우스가 올라간 탭에서만 보임
+                        if sel || resp.hovered() {
+                            if over_close {
+                                painter.rect_filled(close_r, 4.0, style::mix(if sel { th.bg } else { th.bar }, tone, 0.1));
+                            }
+                            let c = close_r.center();
+                            let st = egui::Stroke::new(1.2_f32, if over_close { th.strong } else { th.dim });
+                            painter.line_segment([c + egui::vec2(-4.0, -4.0), c + egui::vec2(4.0, 4.0)], st);
+                            painter.line_segment([c + egui::vec2(4.0, -4.0), c + egui::vec2(-4.0, 4.0)], st);
+                        }
+                        let resp = resp.on_hover_text(p.to_string_lossy());
+                        if resp.middle_clicked() || (resp.clicked() && over_close) {
+                            close = Some(i);
+                        } else if resp.clicked() {
+                            switch = Some(i);
+                        }
+                    }
+                });
+            });
+        });
+        if let Some(i) = close {
+            self.close_tab(ctx, i);
+        } else if let Some(i) = switch {
+            self.switch_tab(ctx, i);
+        }
+    }
+
     fn status_bar(&mut self, ctx: &egui::Context) {
         let frame = egui::Frame::new().fill(self.theme.bar).inner_margin(egui::Margin::symmetric(10, 3));
         egui::TopBottomPanel::bottom("status").frame(frame).show(ctx, |ui| {
@@ -963,6 +1163,8 @@ impl App {
             return;
         }
         let mut clicked = None;
+        let mut new_tab = false;
+        let mut gs_hit: Option<(PathBuf, usize)> = None;
         let frame = egui::Frame::new().fill(self.theme.side).inner_margin(egui::Margin::symmetric(10, 10));
         let r = egui::SidePanel::left("tree").resizable(true).default_width(self.saved.tree_w).width_range(160.0..=600.0).frame(frame).show(ctx, |ui| {
             ui.style_mut().wrap_mode = Some(TextWrapMode::Truncate);
@@ -972,16 +1174,38 @@ impl App {
                         ui.label(egui::RichText::new(format!("🗀  {}", v.tree.name)).strong()).on_hover_text(v.root.to_string_lossy());
                     });
                     ui.add_space(4.0);
+                    // 파일 / 검색 전환 (Fluent 피벗: 선택된 쪽 아래에 노란 막대)
+                    ui.horizontal(|ui| {
+                        for (on, label, tip) in [(false, "파일", "폴더 트리"), (true, "검색", "폴더 전체에서 찾기 (Ctrl+Shift+F)")] {
+                            let sel = self.gs.active == on;
+                            let col = if sel { self.theme.strong } else { self.theme.dim };
+                            let r = ui.add(egui::Label::new(egui::RichText::new(label).color(col).strong()).sense(egui::Sense::click())).on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
+                            if sel {
+                                let b = egui::Rect::from_center_size(egui::pos2(r.rect.center().x, r.rect.bottom() + 3.0), egui::vec2(16.0, 3.0));
+                                ui.painter().rect_filled(b, 1.5, self.theme.brand);
+                            }
+                            if r.clicked() {
+                                self.gs.active = on;
+                                self.gs.focus = on;
+                            }
+                            ui.add_space(6.0);
+                        }
+                    });
+                    ui.add_space(8.0);
+                    if self.gs.active {
+                        gs_hit = gsearch_ui(ui, &mut self.gs, v, &self.theme);
+                        return;
+                    }
                     ui.add(egui::TextEdit::singleline(&mut self.tree_filter).hint_text("🔍 파일 이름 검색").desired_width(f32::INFINITY));
                     ui.add_space(4.0);
                     let cur = self.file.as_ref().map(|f| f.path.as_path());
                     let filter = self.tree_filter.trim().to_lowercase();
                     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                         if filter.is_empty() {
-                            tree_ui(ui, &v.tree, cur, self.reveal, &mut clicked, &self.theme);
+                            tree_ui(ui, &v.tree, cur, self.reveal, &mut clicked, &mut new_tab, &self.theme);
                         } else {
                             let mut n = 0;
-                            flat_ui(ui, &v.tree, &v.root, cur, &filter, &mut n, &mut clicked, &self.theme);
+                            flat_ui(ui, &v.tree, &v.root, cur, &filter, &mut n, &mut clicked, &mut new_tab, &self.theme);
                             if n == 0 {
                                 ui.label(egui::RichText::new("일치하는 파일 없음").weak());
                             }
@@ -1008,8 +1232,23 @@ impl App {
         self.reveal = false;
         match clicked {
             Some(p) if p.as_os_str().is_empty() => self.pick_folder(ctx),
-            Some(p) => self.open_file(ctx, &p, None),
+            Some(p) => {
+                self.want_new_tab = new_tab;
+                self.open_file(ctx, &p, None);
+            }
             None => {}
+        }
+        if let Some((p, nth)) = gs_hit {
+            // 검색 결과 클릭: 파일을 열고, 문서 안 찾기로 그 위치의 키워드를 강조하며 이동
+            self.want_new_tab = ctx.input(|i| i.modifiers.command);
+            self.search.open = true;
+            self.search.query = self.gs.done_query.clone();
+            self.open_file(ctx, &p, None);
+            self.refresh_search(false);
+            if !self.search.matches.is_empty() {
+                self.pending_restore = None;
+                self.pending_match = Some(nth.min(self.search.matches.len() - 1));
+            }
         }
     }
 
@@ -1169,8 +1408,11 @@ impl App {
             if self.file.is_some() && self.doc_end > self.viewport_h + 1.0 {
                 let r = ui.max_rect();
                 let pct = (self.last_offset / (self.doc_end - self.viewport_h).max(1.0)).clamp(0.0, 1.0);
-                let bar = egui::Rect::from_min_size(egui::pos2(r.left(), r.top() - 6.0), egui::vec2(r.width() * pct, 3.0));
-                ui.painter().rect_filled(bar, egui::CornerRadius { nw: 0, sw: 0, ne: 2, se: 2 }, self.theme.brand);
+                // 탭 표시와 헷갈리지 않도록 옅은 트랙 위에 얇게 표시
+                let track = egui::Rect::from_min_size(egui::pos2(r.left(), r.top() - 6.0), egui::vec2(r.width(), 2.0));
+                ui.painter().rect_filled(track, 0.0, self.theme.brand.gamma_multiply(0.15));
+                let bar = egui::Rect::from_min_size(track.min, egui::vec2(r.width() * pct, 2.0));
+                ui.painter().rect_filled(bar, egui::CornerRadius { nw: 0, sw: 0, ne: 1, se: 1 }, self.theme.brand.gamma_multiply(0.8));
             }
             if self.search.open {
                 ui.horizontal(|ui| {
@@ -1267,7 +1509,16 @@ impl App {
         let ctx = ui.ctx().clone();
 
         let file = self.file.as_ref().unwrap();
-        if let Some(h) = self.pending_heading.take() {
+        if let Some(n) = self.pending_match.take() {
+            // 폴더 검색 결과로 연 경우: 해당 일치 위치로 이동
+            self.search.cur = n;
+            if let Some(&(b, _)) = self.search.matches.get(n) {
+                if let Some(t) = self.layout.tops.get(b) {
+                    self.pending_offset = Some((t - self.viewport_h * 0.3).max(0.0));
+                }
+            }
+            ctx.request_discard("search jump");
+        } else if let Some(h) = self.pending_heading.take() {
             match file.doc.find_heading(&h) {
                 Some(b) => self.pending_offset = Some((self.layout.tops[b] - 8.0).max(0.0)),
                 None => self.set_status(format!("헤딩을 찾을 수 없습니다: {h}")),
@@ -1291,7 +1542,10 @@ impl App {
         self.last_offset = offset;
 
         if let Some(link) = out.inner {
+            // Ctrl+클릭은 새 탭으로
+            self.want_new_tab = ctx.input(|i| i.modifiers.command);
             self.follow_link(&ctx, &link);
+            self.want_new_tab = false;
         }
     }
 }
@@ -1310,6 +1564,75 @@ fn fmt_num(n: usize) -> String {
     out
 }
 
+/// 폴더 전체 검색 패널. 결과를 클릭하면 (파일, 몇 번째 일치)를 돌려준다
+fn gsearch_ui(ui: &mut egui::Ui, gs: &mut crate::gsearch::GSearch, v: &Vault, th: &style::Palette) -> Option<(PathBuf, usize)> {
+    let r = ui.add(egui::TextEdit::singleline(&mut gs.query).hint_text("🔍 폴더 전체에서 찾기").desired_width(f32::INFINITY));
+    if gs.focus {
+        r.request_focus();
+        gs.focus = false;
+    }
+    if r.changed() {
+        // 입력이 0.3초 멈추면 검색
+        gs.due = Some(Instant::now() + Duration::from_millis(300));
+    }
+    if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+        gs.start(&v.root, &v.tree, ui.ctx());
+    }
+    ui.add_space(6.0);
+    if gs.running.is_some() || gs.due.is_some() {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(egui::RichText::new("찾는 중…").small().color(th.dim));
+        });
+    } else if !gs.done_query.is_empty() {
+        let t = if gs.total == 0 { "결과 없음".to_string() } else { format!("{}개 파일에서 {}건", fmt_num(gs.files), fmt_num(gs.total)) };
+        ui.label(egui::RichText::new(t).small().color(th.dim));
+    } else {
+        ui.label(egui::RichText::new("열린 폴더의 모든 .md 파일에서 찾습니다.\n결과를 클릭하면 그 위치로 이동합니다.\nCtrl+클릭은 새 탭으로 엽니다.").small().color(th.dim));
+    }
+    ui.add_space(4.0);
+    let mut hit = None;
+    let hl = if th.dark { th.brand.gamma_multiply(0.35) } else { th.hl };
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        for f in &gs.results {
+            let name = f.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            let n = f.hits.len() + f.more;
+            egui::CollapsingHeader::new(egui::RichText::new(format!("🗋 {name}  ({n})")).strong())
+                .id_salt(("gs", &f.path))
+                .default_open(true)
+                .show(ui, |ui| {
+                    ui.label(egui::RichText::new(&f.rel).small().color(th.dim));
+                    for h in &f.hits {
+                        let w = (ui.available_width() - 24.0).max(40.0);
+                        let mut job = egui::text::LayoutJob::default();
+                        job.wrap.max_width = w;
+                        job.wrap.max_rows = 2;
+                        job.wrap.overflow_character = Some('…');
+                        let base = egui::TextFormat { font_id: egui::FontId::new(12.0, egui::FontFamily::Proportional), color: th.text, ..Default::default() };
+                        let num = egui::TextFormat { color: th.dim, ..base.clone() };
+                        let mark = egui::TextFormat { background: hl, color: th.strong, ..base.clone() };
+                        job.append(&format!("{:>4}  ", h.line), 0.0, num);
+                        job.append(&h.snippet[..h.at.0], 0.0, base.clone());
+                        job.append(&h.snippet[h.at.0..h.at.1], 0.0, mark);
+                        job.append(&h.snippet[h.at.1..], 0.0, base);
+                        let galley = ui.fonts_mut(|fo| fo.layout_job(job));
+                        let (resp, origin) = style::nav_item(ui, &galley, false, 0.0, th);
+                        if ui.is_rect_visible(resp.rect) {
+                            ui.painter().galley(origin, galley, th.text);
+                        }
+                        if resp.clicked() {
+                            hit = Some((f.path.clone(), h.nth));
+                        }
+                    }
+                    if f.more > 0 {
+                        ui.label(egui::RichText::new(format!("… 외 {}건 (파일을 열어 Ctrl+F)", f.more)).small().color(th.dim));
+                    }
+                });
+        }
+    });
+    hit
+}
+
 /// 트리의 파일 한 줄 (Fluent 2 내비게이션 항목 모양)
 fn file_item(ui: &mut egui::Ui, name: &str, sel: bool, th: &style::Palette) -> egui::Response {
     let color = if sel { th.strong } else { ui.visuals().widgets.inactive.text_color() };
@@ -1323,29 +1646,31 @@ fn file_item(ui: &mut egui::Ui, name: &str, sel: bool, th: &style::Palette) -> e
 }
 
 /// 검색어가 있을 때: 트리 대신 이름이 맞는 파일만 평평하게 보여줌
-fn flat_ui(ui: &mut egui::Ui, node: &Node, root: &Path, cur: Option<&Path>, filter: &str, n: &mut usize, out: &mut Option<PathBuf>, th: &style::Palette) {
+#[allow(clippy::too_many_arguments)]
+fn flat_ui(ui: &mut egui::Ui, node: &Node, root: &Path, cur: Option<&Path>, filter: &str, n: &mut usize, out: &mut Option<PathBuf>, new_tab: &mut bool, th: &style::Palette) {
     for ch in &node.children {
         if ch.is_dir {
-            flat_ui(ui, ch, root, cur, filter, n, out, th);
+            flat_ui(ui, ch, root, cur, filter, n, out, new_tab, th);
         } else if ch.name.to_lowercase().contains(filter) {
             *n += 1;
             let folder = ch.path.parent().and_then(|p| p.strip_prefix(root).ok()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
             let r = file_item(ui, &ch.name, cur == Some(ch.path.as_path()), th);
             let r = if folder.is_empty() { r } else { r.on_hover_text(folder) };
-            if r.clicked() {
+            if r.clicked() || r.middle_clicked() {
                 *out = Some(ch.path.clone());
+                *new_tab = r.middle_clicked() || ui.input(|i| i.modifiers.command);
             }
         }
     }
 }
 
-fn tree_ui(ui: &mut egui::Ui, node: &Node, cur: Option<&Path>, reveal: bool, out: &mut Option<PathBuf>, th: &style::Palette) {
+fn tree_ui(ui: &mut egui::Ui, node: &Node, cur: Option<&Path>, reveal: bool, out: &mut Option<PathBuf>, new_tab: &mut bool, th: &style::Palette) {
     for ch in &node.children {
         if ch.is_dir {
             let contains = cur.is_some_and(|c| c.starts_with(&ch.path));
             // 파일을 새로 열면 그 파일이 들어 있는 폴더를 펼쳐서 보여줌
             let force = (reveal && contains).then_some(true);
-            egui::CollapsingHeader::new(format!("🗀 {}", ch.name)).id_salt(&ch.path).default_open(contains).open(force).show(ui, |ui| tree_ui(ui, ch, cur, reveal, out, th));
+            egui::CollapsingHeader::new(format!("🗀 {}", ch.name)).id_salt(&ch.path).default_open(contains).open(force).show(ui, |ui| tree_ui(ui, ch, cur, reveal, out, new_tab, th));
         } else {
             let sel = cur == Some(ch.path.as_path());
             let r = file_item(ui, &ch.name, sel, th);
@@ -1354,8 +1679,9 @@ fn tree_ui(ui: &mut egui::Ui, node: &Node, cur: Option<&Path>, reveal: bool, out
                     r.scroll_to_me(Some(egui::Align::Center));
                 }
             }
-            if r.clicked() {
+            if r.clicked() || r.middle_clicked() {
                 *out = Some(ch.path.clone());
+                *new_tab = r.middle_clicked() || ui.input(|i| i.modifiers.command);
             }
         }
     }
@@ -1376,6 +1702,7 @@ impl eframe::App for App {
         self.snap.tick(ctx);
         self.shortcuts(ctx);
         self.top_bar(ctx);
+        self.tab_bar(ctx);
         self.status_bar(ctx);
         self.tree_panel(ctx);
         self.outline_panel(ctx);

@@ -5,6 +5,7 @@ mod app;
 mod assoc;
 mod emoji_data;
 mod fonts;
+mod gsearch;
 mod ipc;
 mod markdown;
 mod position;
