@@ -227,3 +227,51 @@ pub fn nav_item(ui: &mut egui::Ui, galley: &std::sync::Arc<egui::Galley>, sel: b
     }
     (resp.on_hover_cursor(egui::CursorIcon::PointingHand), origin)
 }
+
+/// 사용자가 고른 색(배경·포인트·강조)을 테마에 입힌다. 나머지 색(사이드바, 막대, 테두리, 코드 배경 등)은
+/// 고른 배경색에서 자동으로 만든다. 밝은 배경을 고르면 글자색도 밝은 테마 것으로 바꾼다.
+pub fn customize(base: &Palette, bg: Option<Color32>, point: Option<Color32>, accent: Option<Color32>) -> Palette {
+    let mut p = base.clone();
+    if let Some(c) = accent {
+        p.accent = c;
+        p.accent2 = mix(c, if p.dark { Color32::WHITE } else { Color32::BLACK }, 0.25);
+    }
+    if let Some(bg) = bg {
+        let lum = (0.299 * bg.r() as f32 + 0.587 * bg.g() as f32 + 0.114 * bg.b() as f32) / 255.0;
+        let dark = lum < 0.5;
+        if dark != p.dark {
+            // 글자색 계열은 같은 밝기의 기본 테마에서 가져옴
+            let r = &THEMES[if dark { 0 } else { 3 }];
+            p.text = r.text;
+            p.strong = r.strong;
+            p.dim = r.dim;
+            p.code_fg = r.code_fg;
+            p.hl = r.hl;
+            p.brand = r.brand;
+            if accent.is_none() {
+                p.accent = r.accent;
+                p.accent2 = r.accent2;
+            }
+            p.dark = dark;
+        }
+        let (k, w) = (Color32::BLACK, Color32::WHITE);
+        p.bg = bg;
+        if dark {
+            p.side = mix(bg, w, 0.025);
+            p.bar = mix(bg, k, 0.25);
+            p.border = mix(bg, w, 0.12);
+            p.code_bg = mix(bg, w, 0.045);
+        } else {
+            p.side = mix(bg, k, 0.035);
+            p.bar = mix(bg, k, 0.06);
+            p.border = mix(bg, k, 0.11);
+            p.code_bg = mix(bg, k, 0.045);
+        }
+        p.quote_bg = mix(bg, p.accent, 0.06);
+    }
+    if let Some(c) = point {
+        p.brand = c;
+        p.hl_cur = c;
+    }
+    p
+}

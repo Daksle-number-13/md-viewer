@@ -62,11 +62,13 @@ Section "프로그램 (필수)" SecMain
   SetOutPath "$INSTDIR"
   File "${ROOT}\target\x86_64-pc-windows-gnu\release\${EXENAME}"
   File "${ROOT}\README.md"
+  File "${ROOT}\docs\사용자매뉴얼.md"
   File "${ROOT}\assets\FONT-LICENSE-Mabinogi.txt"
   File "${ROOT}\assets\emoji\LICENSE-Twemoji.txt"
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
   CreateShortcut "$SMPROGRAMS\${APPNAME}.lnk" "$INSTDIR\${EXENAME}"
+  CreateShortcut "$SMPROGRAMS\${APPNAME} 사용 설명서.lnk" "$INSTDIR\${EXENAME}" '"$INSTDIR\사용자매뉴얼.md"' "$INSTDIR\${EXENAME}" 0
 
   ; 제어판 '프로그램 제거' / 설정 '설치된 앱'에 등록
   WriteRegStr   HKCU "${UNINSTKEY}" "DisplayName" "${APPNAME}"
@@ -128,11 +130,13 @@ Section "Uninstall"
   !insertmacro CloseApp
   Delete "$INSTDIR\${EXENAME}"
   Delete "$INSTDIR\README.md"
+  Delete "$INSTDIR\사용자매뉴얼.md"
   Delete "$INSTDIR\FONT-LICENSE-Mabinogi.txt"
   Delete "$INSTDIR\LICENSE-Twemoji.txt"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\${APPNAME}.lnk"
+  Delete "$SMPROGRAMS\${APPNAME} 사용 설명서.lnk"
   Delete "$DESKTOP\${APPNAME}.lnk"
   DeleteRegKey HKCU "Software\Classes\MdViewer.md"
   DeleteRegKey HKCU "Software\Classes\Applications\${EXENAME}"

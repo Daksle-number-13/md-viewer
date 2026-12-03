@@ -85,6 +85,25 @@ pub struct App {
     gs: crate::gsearch::GSearch,
     /// 파일을 연 뒤 이동할 '문서 안 찾기' 결과 번호
     pending_match: Option<usize>,
+    /// 편집 모드 (켜져 있으면 본문 자리에 원문 편집기)
+    edit_mode: bool,
+    editor: Option<crate::editor::Editor>,
+    /// 저장 안 한 변경이 있을 때 확인 창을 띄우고 기다리는 동작
+    confirm: Option<Pending>,
+    /// 종료 확인을 마쳤으니 이번에는 닫기를 막지 않음
+    allow_close: bool,
+    /// 보기 화면으로 돌아온 뒤 이동할 블록
+    pending_block: Option<usize>,
+    /// 색 직접 지정 창
+    color_win: bool,
+}
+
+/// 저장 확인 뒤에 이어서 할 동작
+enum Pending {
+    LeaveEdit,
+    Open(PathBuf, Option<String>, bool),
+    CloseTab(usize),
+    Exit,
 }
 
 /// 경로를 비교 가능한 형태로 통일 (Windows 의 \\?\ 접두어 제거, 대소문자 무시)
@@ -113,7 +132,7 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, saved: Saved, fonts_ok: bool, arg: Option<PathBuf>) -> Self {
         let ctx = &cc.egui_ctx;
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
-        let theme = style::palette(saved.theme).clone();
+        let theme = Self::make_theme(&saved, saved.theme);
         style::apply(ctx, &theme);
         let mut app = App {
             saved,
@@ -165,6 +184,12 @@ impl App {
             want_new_tab: false,
             gs: Default::default(),
             pending_match: None,
+            edit_mode: false,
+            editor: None,
+            confirm: None,
+            allow_close: false,
+            pending_block: None,
+            color_win: false,
         };
         #[cfg(windows)]
         if let Some(r) = app.saved.win_rect {
@@ -245,8 +270,23 @@ impl App {
     }
 
     pub fn open_file(&mut self, ctx: &egui::Context, path: &Path, heading: Option<String>) {
-        self.outline_pin = None;
         let path = clean(path);
+        let same = self.file.as_ref().is_some_and(|f| f.key == key_of(&path));
+        if !same && self.editor.as_ref().is_some_and(|e| e.dirty()) {
+            // 고친 내용이 있으면 먼저 저장할지 물어봄
+            self.confirm = Some(Pending::Open(path, heading, self.want_new_tab));
+            return;
+        }
+        if same && self.editor.is_some() {
+            // 편집 중인 같은 파일: 편집 내용을 그대로 두고 위치만 이동
+            if let (Some(h), Some(f)) = (heading, &self.file) {
+                if let Some(b) = f.doc.find_heading(&h) {
+                    self.jump_to_block(b);
+                }
+            }
+            return;
+        }
+        self.outline_pin = None;
         let text = match read_text(&path) {
             Ok(t) => t,
             Err(e) => {
@@ -300,6 +340,154 @@ impl App {
         self.refresh_search(false);
         self.mark_dirty();
         self.rebuild_watch(ctx);
+        self.editor = None;
+        if self.edit_mode {
+            self.start_editor(None);
+        }
+    }
+
+    /// 편집기 열기. line 이 없으면 지금 보던 위치의 줄로
+    fn start_editor(&mut self, line: Option<usize>) {
+        let Some(f) = &self.file else { return };
+        match crate::editor::Editor::load(&f.path) {
+            Ok(mut e) => {
+                // 화면 맨 위 조금 아래(읽는 줄)에 걸친 블록의 원문 줄
+                let probe = self.last_offset + 24.0;
+                let by_layout = (self.layout.tops.len() == f.doc.blocks.len() && !f.doc.blocks.is_empty())
+                    .then(|| self.layout.tops.iter().rposition(|&t| t <= probe).unwrap_or(0))
+                    .map(|b| f.doc.blocks[b].line);
+                let cur = by_layout.or_else(|| self.cur_anchor.as_ref().and_then(|a| f.doc.blocks.get(a.block)).map(|b| b.line));
+                e.goto_line = line.or(cur).or(Some(0));
+                self.editor = Some(e);
+            }
+            Err(err) => {
+                self.edit_mode = false;
+                self.set_status(format!("편집할 수 없습니다: {err}"));
+            }
+        }
+    }
+
+    fn toggle_edit(&mut self) {
+        if !self.edit_mode {
+            if self.file.is_none() {
+                self.set_status("편집할 파일을 먼저 여세요");
+                return;
+            }
+            self.edit_mode = true;
+            self.start_editor(None);
+        } else if self.editor.as_ref().is_some_and(|e| e.dirty()) {
+            self.confirm = Some(Pending::LeaveEdit);
+        } else {
+            self.leave_edit();
+        }
+    }
+
+    /// 편집 모드 끄기: 파일 내용으로 보기 화면을 다시 만들고, 커서가 있던 곳을 보여줌
+    fn leave_edit(&mut self) {
+        let line = self.editor.take().map(|e| e.cursor_line).unwrap_or(0);
+        self.edit_mode = false;
+        let Some(f) = &mut self.file else { return };
+        if let Ok(text) = read_text(&f.path) {
+            f.doc = markdown::parse(&text);
+            f.hash = markdown::fnv1a(text.as_bytes());
+            f.chars = text.chars().filter(|c| !c.is_whitespace()).count();
+            f.lines = text.lines().count();
+            self.ver += 1;
+            self.refresh_search(true);
+        }
+        let f = self.file.as_ref().unwrap();
+        self.pending_block = Some(f.doc.blocks.iter().rposition(|b| b.line <= line).unwrap_or(0));
+        self.pending_restore = None;
+    }
+
+    /// Ctrl+S
+    fn save_edit(&mut self) -> bool {
+        let (Some(ed), Some(f)) = (&mut self.editor, &mut self.file) else { return false };
+        match ed.save(&f.path) {
+            Ok(body) => {
+                // 자기 저장으로 생긴 파일 변경은 새로고침하지 않도록 해시를 맞춰 둠
+                f.hash = markdown::fnv1a(body.as_bytes());
+                f.doc = markdown::parse(&ed.text);
+                f.chars = ed.text.chars().filter(|c| !c.is_whitespace()).count();
+                f.lines = ed.text.lines().count();
+                ed.edited_at = None;
+                self.ver += 1;
+                self.set_status("저장했습니다");
+                true
+            }
+            Err(e) => {
+                self.set_status(format!("저장하지 못했습니다: {e}"));
+                false
+            }
+        }
+    }
+
+    /// 저장 확인 창 (저장 / 저장 안 함 / 취소)
+    fn confirm_ui(&mut self, ctx: &egui::Context) {
+        if self.confirm.is_none() {
+            return;
+        }
+        let name = self.file.as_ref().and_then(|f| f.path.file_name()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut choice = None;
+        egui::Modal::new(egui::Id::new("save_confirm")).show(ctx, |ui| {
+            ui.set_width(340.0);
+            ui.label(egui::RichText::new("변경 내용을 저장할까요?").strong().size(16.0));
+            ui.add_space(6.0);
+            ui.label(format!("'{name}'에 저장하지 않은 변경이 있습니다."));
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                let fg = if self.theme.brand.r() as u32 + self.theme.brand.g() as u32 + self.theme.brand.b() as u32 > 380 { egui::Color32::from_rgb(20, 20, 24) } else { egui::Color32::WHITE };
+                if ui.add(egui::Button::new(egui::RichText::new("저장").strong().color(fg)).fill(self.theme.brand).min_size(egui::vec2(80.0, 30.0))).clicked() {
+                    choice = Some(1);
+                }
+                if ui.add(egui::Button::new("저장 안 함").min_size(egui::vec2(80.0, 30.0))).clicked() {
+                    choice = Some(2);
+                }
+                if ui.add(egui::Button::new("취소").min_size(egui::vec2(80.0, 30.0))).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                    choice = Some(0);
+                }
+            });
+        });
+        let Some(c) = choice else { return };
+        let action = self.confirm.take().unwrap();
+        match c {
+            1 => {
+                if !self.save_edit() {
+                    return;
+                }
+            }
+            2 => {}
+            _ => return,
+        }
+        // 저장했거나 버리기로 함 → 이어서 원래 하려던 동작
+        match action {
+            Pending::LeaveEdit => {
+                if c == 2 {
+                    // 버린 내용 대신 파일 내용으로
+                    if let Some(e) = &mut self.editor {
+                        e.text.clear();
+                    }
+                }
+                self.leave_edit();
+            }
+            Pending::Open(p, h, new_tab) => {
+                self.editor = None;
+                self.want_new_tab = new_tab;
+                self.open_file(ctx, &p, h);
+                self.want_new_tab = false;
+            }
+            Pending::CloseTab(i) => {
+                self.editor = None;
+                self.close_tab(ctx, i);
+                if self.edit_mode && self.editor.is_none() && self.file.is_some() {
+                    self.start_editor(None);
+                }
+            }
+            Pending::Exit => {
+                self.allow_close = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
     }
 
     fn save_tabs(&mut self) {
@@ -321,6 +509,11 @@ impl App {
             return;
         }
         if i == self.tab {
+            if self.editor.as_ref().is_some_and(|e| e.dirty()) {
+                self.confirm = Some(Pending::CloseTab(i));
+                return;
+            }
+            self.editor = None;
             self.remember_current();
         }
         self.tabs.remove(i);
@@ -379,6 +572,15 @@ impl App {
             self.reload_due = Some(Instant::now() + Duration::from_millis(300));
             return;
         }
+        if let Some(ed) = &mut self.editor {
+            if ed.dirty() {
+                // 여기서 고친 내용이 있으면 덮어쓰지 않고 알리기만 함
+                self.set_status("다른 프로그램에서 이 파일이 바뀌었습니다. 여기서 저장하면 그 변경을 덮어씁니다");
+                self.file.as_mut().unwrap().hash = h;
+                return;
+            }
+            ed.replace_from_disk(&self.file.as_ref().unwrap().path);
+        }
         if self.pending_restore.is_none() {
             self.pending_restore = self.cur_anchor.clone();
         }
@@ -426,6 +628,12 @@ impl App {
     }
 
     fn jump_to_block(&mut self, b: usize) {
+        if let (Some(ed), Some(f)) = (&mut self.editor, &self.file) {
+            if let Some(bl) = f.doc.blocks.get(b) {
+                ed.goto_line = Some(bl.line);
+            }
+            return;
+        }
         if let Some(t) = self.layout.tops.get(b) {
             self.pending_offset = Some((t - 8.0).max(0.0));
         }
@@ -490,8 +698,71 @@ impl App {
         self.mark_dirty();
     }
 
+    /// 색 직접 지정 창 (메뉴 안에서는 색상 선택기가 메뉴와 함께 닫히므로 따로 띄움)
+    fn color_window(&mut self, ctx: &egui::Context) {
+        if !self.color_win {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new("색 직접 지정").open(&mut open).collapsible(false).resizable(false).default_pos(ctx.content_rect().center() - egui::vec2(160.0, 120.0)).show(ctx, |ui| {
+            ui.set_width(300.0);
+            ui.label(egui::RichText::new("색 견본을 누르면 색을 고를 수 있습니다. 고른 색은 바로 적용되고 다음 실행에도 유지됩니다.").small().weak());
+            ui.add_space(6.0);
+            let base = style::palette(self.saved.theme);
+            let slot = usize::from(!base.dark);
+            let mut changed = false;
+            let rows: [(&str, &str, egui::Color32); 3] = [
+                ("배경색", if base.dark { "다크 테마일 때의 본문 배경" } else { "라이트 테마일 때의 본문 배경" }, self.theme.bg),
+                ("포인트 색", "제목 밑줄, 진행 막대, 선택 표시, 찾기 강조 등 (기본: DAKSLE 노랑)", self.theme.brand),
+                ("강조색", "링크, 목록 표식, 인용 막대 등", self.theme.accent),
+            ];
+            for (k, (label, tip, cur)) in rows.into_iter().enumerate() {
+                ui.horizontal(|ui| {
+                    let slot_val = match k {
+                        0 => &mut self.saved.custom_bg[slot],
+                        1 => &mut self.saved.custom_point,
+                        _ => &mut self.saved.custom_accent,
+                    };
+                    let mut rgb = slot_val.unwrap_or([cur.r(), cur.g(), cur.b()]);
+                    if ui.color_edit_button_srgb(&mut rgb).on_hover_text(tip).changed() {
+                        *slot_val = Some(rgb);
+                        changed = true;
+                    }
+                    ui.label(label);
+                    if slot_val.is_some() && ui.small_button("기본값").on_hover_text("테마 기본 색으로 되돌리기").clicked() {
+                        *slot_val = None;
+                        changed = true;
+                    }
+                });
+            }
+            if changed {
+                self.set_theme(ctx, self.saved.theme);
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if ui.button("모두 기본값으로").clicked() {
+                    self.saved.custom_bg = [None, None];
+                    self.saved.custom_point = None;
+                    self.saved.custom_accent = None;
+                    self.set_theme(ctx, self.saved.theme);
+                }
+            });
+            ui.label(egui::RichText::new("배경색은 다크 테마용과 라이트 테마용을 따로 기억합니다 (☀/🌙 버튼으로 전환).").small().weak());
+        });
+        if !open {
+            self.color_win = false;
+        }
+    }
+
+    /// 기본 테마 + 사용자가 고른 색
+    fn make_theme(saved: &Saved, idx: u8) -> Theme {
+        let base = style::palette(idx);
+        let c = |v: Option<[u8; 3]>| v.map(|[r, g, b]| egui::Color32::from_rgb(r, g, b));
+        style::customize(base, c(saved.custom_bg[usize::from(!base.dark)]), c(saved.custom_point), c(saved.custom_accent))
+    }
+
     fn set_theme(&mut self, ctx: &egui::Context, idx: u8) {
-        let p = style::palette(idx).clone();
+        let p = Self::make_theme(&self.saved, idx);
         self.saved.theme = idx;
         self.saved.dark = p.dark;
         if p.dark {
@@ -539,6 +810,21 @@ impl App {
     /// 감시 이벤트, 예약된 작업(지연 새로고침/저장) 처리
     fn handle_events(&mut self, ctx: &egui::Context) {
         let now = Instant::now();
+        // 편집 중: 입력이 멈추고 0.4초 뒤 목차·글자 수 갱신
+        if let (Some(ed), Some(f)) = (&mut self.editor, &mut self.file) {
+            if let Some(t) = ed.edited_at {
+                let due = t + Duration::from_millis(400);
+                if now >= due {
+                    ed.edited_at = None;
+                    f.doc = markdown::parse(&ed.text);
+                    f.chars = ed.text.chars().filter(|c| !c.is_whitespace()).count();
+                    f.lines = ed.text.lines().count();
+                    self.ver += 1;
+                } else {
+                    ctx.request_repaint_after(due - now);
+                }
+            }
+        }
         if let Some(w) = &self.watch {
             let cur = self.file.as_ref().map(|f| f.key.clone());
             while let Ok(ev) = w.rx.try_recv() {
@@ -664,6 +950,20 @@ impl App {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
+        if self.confirm.is_some() {
+            return;
+        }
+        let (ce, cs) = ctx.input_mut(|i| (i.consume_key(Modifiers::COMMAND, Key::E), i.consume_key(Modifiers::COMMAND, Key::S)));
+        if ce {
+            self.toggle_edit();
+        }
+        if cs {
+            if self.editor.is_some() {
+                self.save_edit();
+            } else {
+                self.set_status("편집 모드(Ctrl+E)에서 고친 뒤 저장할 수 있습니다");
+            }
+        }
         let typing = ctx.memory(|m| m.focused().is_some());
         let (tb, tl, f11) = ctx.input_mut(|i| (i.consume_key(Modifiers::COMMAND, Key::B), i.consume_key(Modifiers::COMMAND, Key::L), i.consume_key(Modifiers::NONE, Key::F11)));
         if tb {
@@ -919,7 +1219,10 @@ impl App {
                     if Self::icon_btn(ui, "⛶", self.fullscreen, "전체 화면 (F11)").clicked() {
                         self.toggle_fullscreen(ctx);
                     }
-                    if Self::icon_btn(ui, "🔍", self.search.open, "찾기 (Ctrl+F)").clicked() {
+                    if self.file.is_some() && Self::icon_btn(ui, "✏", self.edit_mode, if self.edit_mode { "편집 모드 끄기 (Ctrl+E)" } else { "편집 모드 켜기 (Ctrl+E) — 이 자리에서 원문을 고칩니다" }).clicked() {
+                        self.toggle_edit();
+                    }
+                    if !self.edit_mode && Self::icon_btn(ui, "🔍", self.search.open, "찾기 (Ctrl+F)").clicked() {
                         self.search.open ^= true;
                         self.search.focus = self.search.open;
                         self.refresh_search(false);
@@ -1004,6 +1307,11 @@ impl App {
                 if r.inner.clicked() {
                     self.set_theme(ctx, i as u8);
                 }
+            }
+            ui.add_space(2.0);
+            if ui.button("🎨  색 직접 지정 (배경·포인트·강조)…").clicked() {
+                self.color_win = true;
+                ui.close();
             }
             ui.separator();
             ui.label(egui::RichText::new("글자 크기").small().weak());
@@ -1106,7 +1414,10 @@ impl App {
                     ui.spacing_mut().item_spacing.x = 2.0;
                     for (i, p) in self.tabs.iter().enumerate() {
                         let sel = i == self.tab;
-                        let name = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                        let mut name = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                        if sel && self.editor.as_ref().is_some_and(|e| e.dirty()) {
+                            name = format!("● {name}");
+                        }
                         let font = egui::FontId::new(13.0, if sel { crate::render::bold_family() } else { egui::FontFamily::Proportional });
                         let col = if sel { th.strong } else { th.dim };
                         let galley = ui.painter().layout(name, font, col, 180.0);
@@ -1168,7 +1479,11 @@ impl App {
             ui.horizontal(|ui| {
                 ui.style_mut().override_text_style = Some(egui::TextStyle::Small);
                 let dim = self.theme.dim;
-                if let Some((s, _)) = &self.status {
+                if let (Some(ed), None) = (&self.editor, &self.status) {
+                    let dirty = ed.dirty();
+                    ui.label(egui::RichText::new("✏").color(self.theme.brand));
+                    ui.label(egui::RichText::new(if dirty { "편집 모드 · 수정됨 (Ctrl+S 저장)" } else { "편집 모드 · 저장됨" }).color(if dirty { self.theme.text } else { dim }));
+                } else if let Some((s, _)) = &self.status {
                     ui.label(egui::RichText::new("●").color(self.theme.brand));
                     ui.label(egui::RichText::new(s.as_str()).color(self.theme.text));
                 } else if let Some(f) = &self.file {
@@ -1295,6 +1610,10 @@ impl App {
         // 목차로 이동한 직후에는 (문서 끝이라 더 못 내려가는 경우 포함) 클릭한 헤딩을 그대로 강조
         let probe = self.last_offset + 24.0;
         let cur_h = match self.outline_pin {
+            _ if self.editor.is_some() => {
+                let l = self.editor.as_ref().unwrap().cursor_line;
+                f.doc.headings.iter().rposition(|h| f.doc.blocks.get(h.block).is_some_and(|b| b.line <= l))
+            }
             Some((b, _)) => f.doc.headings.iter().position(|h| h.block == b),
             None if self.layout.tops.len() > f.doc.headings.iter().map(|h| h.block).max().unwrap_or(0) => {
                 f.doc.headings.iter().rposition(|h| self.layout.tops[h.block] <= probe)
@@ -1451,6 +1770,14 @@ impl App {
         let fill = ctx.style().visuals.panel_fill;
         egui::CentralPanel::default().frame(egui::Frame::new().fill(fill).inner_margin(egui::Margin::symmetric(0, 6))).show(ctx, |ui| {
             // 읽기 진행 막대 (브랜드 노랑)
+            if self.file.is_some() && self.editor.is_some() {
+                let size = self.size();
+                let em = [36.0, 46.0, 62.0, 10_000.0][self.saved.width_mode.min(3) as usize];
+                let col_w = (ui.available_width() - 64.0).min(size * em).max(200.0);
+                let th = self.theme.clone();
+                self.editor.as_mut().unwrap().ui(ui, &th, size, col_w, &mut self.images);
+                return;
+            }
             if self.file.is_some() && self.doc_end > self.viewport_h + 1.0 {
                 let r = ui.max_rect();
                 let pct = (self.last_offset / (self.doc_end - self.viewport_h).max(1.0)).clamp(0.0, 1.0);
@@ -1564,6 +1891,11 @@ impl App {
                 }
             }
             ctx.request_discard("search jump");
+        } else if let Some(b) = self.pending_block.take() {
+            if let Some(t) = self.layout.tops.get(b) {
+                self.pending_offset = Some((t - 8.0).max(0.0));
+            }
+            ctx.request_discard("edit return");
         } else if let Some(h) = self.pending_heading.take() {
             match file.doc.find_heading(&h) {
                 Some(b) => self.pending_offset = Some((self.layout.tops[b] - 8.0).max(0.0)),
@@ -1757,7 +2089,20 @@ impl eframe::App for App {
         self.saved.save();
     }
 
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        // 성능 측정용: MDV_PERF 환경 변수가 있으면 화면 한 장 만드는 시간을 출력
+        if std::env::var_os("MDV_PERF").is_some() {
+            let t = Instant::now();
+            self.frame(ctx, frame);
+            eprintln!("PERF {} {:.3}", if self.editor.is_some() { "edit" } else { "view" }, t.elapsed().as_secs_f64() * 1000.0);
+        } else {
+            self.frame(ctx, frame);
+        }
+    }
+}
+
+impl App {
+    fn frame(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.font_calib {
             // 보정 없는 글꼴로 기준선 측정 → 보정값을 넣어 다시 설치. 이번 화면은 버리고 바로 다시 그림
             self.font_calib = false;
@@ -1765,6 +2110,10 @@ impl eframe::App for App {
             self.fonts_ok = crate::fonts::install(ctx, self.saved.font, t);
             self.layout.key.0 = u64::MAX;
             ctx.request_discard("font calibration");
+        }
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && self.editor.as_ref().is_some_and(|e| e.dirty()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.confirm = Some(Pending::Exit);
         }
         self.handle_events(ctx);
         #[cfg(windows)]
@@ -1777,5 +2126,7 @@ impl eframe::App for App {
         self.outline_panel(ctx);
         self.central(ctx);
         self.window_frame(ctx);
+        self.color_window(ctx);
+        self.confirm_ui(ctx);
     }
 }

@@ -4,6 +4,7 @@
 mod app;
 mod assoc;
 mod autostart;
+mod editor;
 mod emoji_data;
 mod fonts;
 mod gsearch;

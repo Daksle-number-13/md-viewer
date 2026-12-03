@@ -26,6 +26,13 @@ pub struct Saved {
     pub window: Option<[f32; 2]>,
     pub pos: Option<[f32; 2]>,
     pub maximized: bool,
+    /// 사용자가 직접 고른 배경색 [다크 테마용, 라이트 테마용], 포인트 색, 강조색
+    #[serde(default)]
+    pub custom_bg: [Option<[u8; 3]>; 2],
+    #[serde(default)]
+    pub custom_point: Option<[u8; 3]>,
+    #[serde(default)]
+    pub custom_accent: Option<[u8; 3]>,
     /// Windows: 창 위치 [왼, 위, 오른, 아래] (실제 픽셀, 화면 좌표)
     #[serde(default)]
     pub win_rect: Option<[i32; 4]>,
@@ -60,6 +67,9 @@ impl Default for Saved {
             window: None,
             pos: None,
             maximized: false,
+            custom_bg: [None, None],
+            custom_point: None,
+            custom_accent: None,
             win_rect: None,
             width_mode: 1,
             line_gap: 1.6,

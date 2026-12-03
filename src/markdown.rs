@@ -62,6 +62,8 @@ pub struct Block {
     pub quote: u8,
     /// 위치 복원용: 블록 내용의 해시
     pub hash: u64,
+    /// 원본에서 이 블록이 시작하는 줄 (0부터). 편집 모드와 보기 모드 사이 위치 맞추기용
+    pub line: usize,
 }
 
 impl Block {
@@ -162,6 +164,8 @@ struct P {
     code: Option<(String, String)>,
     image: Option<(String, String)>,
     table: Option<TableBuild>,
+    /// 지금 만들고 있는 블록이 시작한 줄
+    line: usize,
 }
 
 impl P {
@@ -188,7 +192,7 @@ impl P {
 
     fn push_block(&mut self, kind: Kind, spans: Vec<Span>) {
         let indent = self.lists.len() as u8;
-        let mut b = Block { kind, spans, indent, quote: self.quote, hash: 0 };
+        let mut b = Block { kind, spans, indent, quote: self.quote, hash: 0, line: self.line };
         let mut key = format!("{:?}", std::mem::discriminant(&b.kind)).into_bytes();
         key.extend_from_slice(b.plain().as_bytes());
         b.hash = fnv1a(&key);
@@ -226,7 +230,18 @@ pub fn parse(src: &str) -> Doc {
     opts.insert(Options::ENABLE_YAML_STYLE_METADATA_BLOCKS);
 
     let mut p = P::default();
-    for ev in Parser::new_ext(src, opts) {
+    // 줄 시작 위치 (바이트) → 블록 시작 줄 계산
+    let line_starts: Vec<usize> = std::iter::once(0).chain(src.match_indices('\n').map(|(i, _)| i + 1)).collect();
+    let line_of = |pos: usize| line_starts.partition_point(|&s| s <= pos).saturating_sub(1);
+    for (ev, range) in Parser::new_ext(src, opts).into_offset_iter() {
+        let block_start = matches!(
+            &ev,
+            Event::Start(Tag::Paragraph | Tag::Heading { .. } | Tag::CodeBlock(_) | Tag::MetadataBlock(_) | Tag::HtmlBlock | Tag::Item | Tag::Table(_) | Tag::FootnoteDefinition(_)) | Event::Rule
+        );
+        if matches!(ev, Event::Rule) {
+            p.flush();
+            p.line = line_of(range.start);
+        }
         match ev {
             Event::Start(tag) => match tag {
                 Tag::Paragraph => p.flush(),
@@ -397,6 +412,9 @@ pub fn parse(src: &str) -> Doc {
             Event::FootnoteReference(l) => p.push_text(&format!("[{l}]"), false),
             Event::InlineMath(t) | Event::DisplayMath(t) => p.push_text(&t, true),
         }
+        if block_start {
+            p.line = line_of(range.start);
+        }
     }
     p.flush();
 
@@ -425,5 +443,12 @@ mod tests {
         assert!(d.blocks.iter().any(|b| matches!(b.kind, Kind::Table { .. })));
         assert!(d.blocks.iter().any(|b| matches!(b.kind, Kind::Image { .. })));
         assert!(d.blocks.iter().any(|b| matches!(&b.kind, Kind::Code { lang } if lang == "rust")));
+    }
+
+    #[test]
+    fn block_lines() {
+        let d = parse("# A\n\n문단\n둘째 줄\n\n- x\n- y\n\n---\n\n```\nc\n```\n");
+        let lines: Vec<usize> = d.blocks.iter().map(|b| b.line).collect();
+        assert_eq!(lines, vec![0, 2, 5, 6, 8, 10]);
     }
 }

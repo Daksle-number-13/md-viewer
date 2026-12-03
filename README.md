@@ -10,6 +10,8 @@ Rust로 만든 가벼운 Markdown 전용 뷰어입니다. (실행 파일 이름�
 
 ![컬러 이모지](docs/emoji-dark.png)
 
+> 처음 쓰신다면 [사용자 매뉴얼](docs/사용자매뉴얼.md)을 먼저 보세요.
+
 ## 주요 기능
 
 | 기능 | 설명 |
@@ -20,6 +22,8 @@ Rust로 만든 가벼운 Markdown 전용 뷰어입니다. (실행 파일 이름�
 | 폴더 트리 | 왼쪽에 폴더(옵시디언 Vault처럼)의 .md 파일 목록을 보여줍니다. |
 | 목차 | 오른쪽에 헤딩 목록이 나오고, 클릭하면 그 위치로 이동합니다. 지금 읽는 섹션은 강조됩니다. |
 | 창 위치 기억 | 끌 때의 창 위치·크기·최대화 상태를 기억했다가 다시 켜면 그대로 엽니다. 화면 절반에 붙여 둔 상태와 보조 모니터 위치도 복원합니다. 그 모니터를 뺐다면 주 모니터 가운데에 엽니다. |
+| 편집 모드 | ✏ 버튼(Ctrl+E)을 누르면 보기 화면 자리에서 원문을 바로 고칩니다. 제목·목록·코드·링크는 색으로 구분되고 이모지도 컬러로 보입니다. Ctrl+S로 저장하고, 저장 안 한 변경이 있으면 탭에 ●가 붙습니다. 편집 모드를 끄거나 탭을 닫거나 다른 파일을 열거나 종료할 때 저장할지 묻습니다. 다시 끄면 커서가 있던 곳을 보기 화면으로 보여줍니다. 편집 모드가 꺼져 있으면 읽기 속도에 영향이 없습니다. |
+| 색 직접 지정 | ⚙ → 🎨 색 직접 지정에서 배경색·포인트 색·강조색을 원하는 색으로 고릅니다. 배경색은 다크/라이트 테마용을 따로 기억하고, 나머지 색(사이드바·테두리·코드 배경)은 배경색에서 자동으로 맞춥니다. |
 | 탭 | 여러 파일을 탭으로 열어 둡니다. 트리·링크·검색 결과를 가운데 클릭하거나 Ctrl+클릭하면 새 탭으로 열립니다. 끌어 놓기와 Ctrl+O도 새 탭입니다. 탭의 ×나 가운데 클릭으로 닫고, 열어 둔 탭은 다음 실행 때 그대로 복원됩니다. |
 | 폴더 전체 검색 | 왼쪽 패널의 "검색"(Ctrl+Shift+F)에서 폴더 안 모든 .md 파일을 한 번에 찾습니다. 결과는 파일별로 묶여 줄 번호와 앞뒤 문맥을 보여주고, 클릭하면 그 파일의 해당 위치로 바로 이동해 강조합니다. 대소문자는 구분하지 않습니다. |
 | 찾기 | Ctrl+F로 찾고, Enter는 다음, Shift+Enter는 이전입니다. F3 키도 됩니다. |
@@ -90,6 +94,7 @@ Rust로 만든 가벼운 Markdown 전용 뷰어입니다. (실행 파일 이름�
 | F11 (Esc) | 전체 화면 (나가기) |
 | Ctrl+F, F3, Shift+F3, Esc | 찾기, 다음, 이전, 닫기 |
 | Ctrl+Shift+F | 폴더 전체 검색 |
+| Ctrl+E / Ctrl+S | 편집 모드 켜기·끄기 / 저장 |
 | Ctrl+W | 현재 탭 닫기 |
 | Ctrl+Tab / Ctrl+Shift+Tab | 다음 탭 / 이전 탭 |
 | Ctrl+1 ~ Ctrl+9 | 해당 번호 탭으로 (9는 마지막 탭) |
@@ -115,7 +120,7 @@ Rust로 만든 가벼운 Markdown 전용 뷰어입니다. (실행 파일 이름�
 
 ## 설치 파일 만들기 (선택)
 
-Linux에서 `sudo apt install nsis` 후 저장소 루트에서 Windows용 exe를 빌드하고 `cd installer && makensis -DVERSION=0.9.3 setup.nsi`를 실행하면 `target/DAKSLE-MD-Reader-Setup-0.9.3.exe`가 만들어집니다.
+Linux에서 `sudo apt install nsis` 후 저장소 루트에서 Windows용 exe를 빌드하고 `cd installer && LANG=C.UTF-8 makensis -DVERSION=0.10.0 setup.nsi`(한글 파일 이름 때문에 UTF-8 로캘 필요)를 실행하면 `target/DAKSLE-MD-Reader-Setup-0.10.0.exe`가 만들어집니다.
 
 ## 코드 구조 (나중에 기능을 추가할 때 참고)
 
@@ -125,13 +130,16 @@ Linux에서 `sudo apt install nsis` 후 저장소 루트에서 Windows용 exe를
 | `src/emoji_data.rs`, `assets/emoji/` | 컬러 이모지 그림(Twemoji) 목록과 그림 묶음 |
 | `src/fonts.rs` | 글꼴 설치(마비옛체 내장 / 맑은 고딕), 기준선 자동 보정 |
 | `src/app.rs` | 화면 구성, 파일 열기/새로고침, 단축키 |
+| `src/editor.rs` | 편집 모드 (원문 편집기, Markdown 색 구분, 저장 시 CRLF·BOM 유지) |
+| `src/autostart.rs` | Windows 시작 시 자동 실행 (HKCU Run) |
+| `src/gsearch.rs` | 폴더 전체 검색 (별도 스레드) |
 | `src/markdown.rs` | Markdown을 블록 목록으로 변환 (파일을 열 때 한 번만 실행) |
 | `src/render.rs` | 블록 그리기. Mermaid나 수식을 추가할 때는 `Kind::Code { lang }`에서 분기 |
 | `src/position.rs` | 보던 위치 기억/복원 (헤딩 + 블록 해시 + 블록 안 비율) |
 | `src/vault.rs` | 폴더 트리, `[[위키링크]]` 색인 |
 | `src/watcher.rs` | 파일 변경 감시 (notify) |
 | `src/assoc.rs` | Windows .md 연결 등록 (HKCU 레지스트리) |
-| `src/style.rs` | 색상, 여백 등 화면 스타일 |
+| `src/style.rs` | 색상, 여백 등 화면 스타일, 사용자 지정 색(customize) |
 | `src/winsnap.rs` | Win+방향키 창 이동 보정 (Windows가 처리하지 못했을 때 직접 처리) |
 | `src/ipc.rs` | 창 하나로 열기 (127.0.0.1 로컬 연결) |
 | `build.rs`, `assets/` | 앱 아이콘 |
