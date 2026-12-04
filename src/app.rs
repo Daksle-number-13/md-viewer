@@ -96,6 +96,81 @@ pub struct App {
     pending_block: Option<usize>,
     /// 색 직접 지정 창
     color_win: bool,
+    /// 자동 숨김 사이드바가 지금 나와 있는지 (왼쪽 트리, 오른쪽 목차)
+    peek_tree: Peek,
+    peek_outline: Peek,
+}
+
+/// 자동 숨김 사이드바 상태
+#[derive(Default)]
+struct Peek {
+    open: bool,
+    /// 마우스가 사이드바를 벗어난 시각 (잠시 뒤 숨김)
+    leave: Option<Instant>,
+    /// 키보드(Ctrl+B 등)로 연 경우: 마우스가 한 번 들어왔다 나가기 전까지는 닫지 않음
+    sticky: bool,
+}
+
+impl Peek {
+    /// 창 가장자리에 닿으면 열고, 사이드바 밖으로 나가 0.3초 지나면 닫는다
+    fn update(&mut self, ctx: &egui::Context, area: egui::Rect, panel: egui::Rect, left: bool) {
+        let (pos, busy) = ctx.input(|i| (i.pointer.latest_pos(), i.pointer.any_down()));
+        let popup = egui::Popup::is_any_open(ctx);
+        let edge = pos.is_some_and(|p| area.y_range().contains(p.y) && if left { p.x <= area.left() + 4.0 } else { p.x >= area.right() - 4.0 });
+        if !self.open {
+            if edge {
+                self.open = true;
+                self.leave = None;
+            }
+            return;
+        }
+        let inside = pos.is_some_and(|p| panel.expand(10.0).contains(p)) || edge;
+        if self.sticky {
+            if inside {
+                self.sticky = false;
+            }
+            return;
+        }
+        if inside || busy || popup {
+            self.leave = None;
+            return;
+        }
+        let now = Instant::now();
+        let t = *self.leave.get_or_insert(now);
+        let hide_at = t + Duration::from_millis(300);
+        if now >= hide_at {
+            self.open = false;
+            self.leave = None;
+        } else {
+            ctx.request_repaint_after(hide_at - now);
+        }
+    }
+}
+
+/// 사이드바 틀: 보통은 고정 패널, 자동 숨김이면 본문 위에 겹치는 창(나와 있을 때만)
+fn side_shell<R>(ctx: &egui::Context, id: &'static str, left: bool, overlay: Option<egui::Rect>, w: f32, range: std::ops::RangeInclusive<f32>, frame: egui::Frame, add: impl FnOnce(&mut egui::Ui) -> R) -> (R, egui::Rect) {
+    match overlay {
+        None => {
+            let p = if left { egui::SidePanel::left(id) } else { egui::SidePanel::right(id) };
+            let r = p.resizable(true).default_width(w).width_range(range).frame(frame).show(ctx, add);
+            (r.inner, r.response.rect)
+        }
+        Some(area) => {
+            let x = if left { area.left() } else { area.right() - w };
+            let r = egui::Area::new(egui::Id::new(id).with("peek")).order(egui::Order::Foreground).fixed_pos(egui::pos2(x, area.top())).show(ctx, |ui| {
+                frame
+                    .shadow(egui::Shadow { offset: [if left { 4 } else { -4 }, 0], blur: 16, spread: 0, color: egui::Color32::from_black_alpha(90) })
+                    .show(ui, |ui| {
+                        let m = frame.inner_margin;
+                        ui.set_width(w - (m.left + m.right) as f32);
+                        ui.set_height(area.height() - (m.top + m.bottom) as f32);
+                        add(ui)
+                    })
+                    .inner
+            });
+            (r.inner, r.response.rect)
+        }
+    }
 }
 
 /// 저장 확인 뒤에 이어서 할 동작
@@ -190,6 +265,8 @@ impl App {
             allow_close: false,
             pending_block: None,
             color_win: false,
+            peek_tree: Peek::default(),
+            peek_outline: Peek::default(),
         };
         #[cfg(windows)]
         if let Some(r) = app.saved.win_rect {
@@ -1002,11 +1079,11 @@ impl App {
         let typing = ctx.memory(|m| m.focused().is_some());
         let (tb, tl, f11) = ctx.input_mut(|i| (i.consume_key(Modifiers::COMMAND, Key::B), i.consume_key(Modifiers::COMMAND, Key::L), i.consume_key(Modifiers::NONE, Key::F11)));
         if tb {
-            self.saved.show_tree ^= true;
+            if self.saved.tree_auto { self.peek_tree.open ^= true; self.peek_tree.leave = None; self.peek_tree.sticky = self.peek_tree.open; } else { self.saved.show_tree ^= true; }
             self.mark_dirty();
         }
         if tl {
-            self.saved.show_outline ^= true;
+            if self.saved.outline_auto { self.peek_outline.open ^= true; self.peek_outline.leave = None; self.peek_outline.sticky = self.peek_outline.open; } else { self.saved.show_outline ^= true; }
             self.mark_dirty();
         }
         if f11 {
@@ -1046,6 +1123,10 @@ impl App {
         if gsf {
             self.saved.show_tree = true;
             self.gs.active = true;
+            if self.saved.tree_auto {
+                self.peek_tree.open = true;
+                self.peek_tree.sticky = true;
+            }
             self.gs.focus = true;
         }
         // Shift 조합을 먼저 확인 (Ctrl+O 가 Ctrl+Shift+O 를 가로채지 않도록)
@@ -1196,7 +1277,7 @@ impl App {
                 ui.add_space(6.0);
                 ui.separator();
                 if Self::icon_btn(ui, "☰", self.saved.show_tree, "폴더 트리 보이기/숨기기 (Ctrl+B)").clicked() {
-                    self.saved.show_tree ^= true;
+                    if self.saved.tree_auto { self.peek_tree.open ^= true; self.peek_tree.leave = None; self.peek_tree.sticky = self.peek_tree.open; } else { self.saved.show_tree ^= true; }
                     self.mark_dirty();
                 }
                 if Self::icon_btn(ui, "🗁", false, "폴더 열기 (Ctrl+Shift+O)").clicked() {
@@ -1242,7 +1323,7 @@ impl App {
                     ui.add_space(6.0);
                     ui.separator();
                     if Self::icon_btn(ui, "📖", self.saved.show_outline, "목차 보이기/숨기기 (Ctrl+L)").clicked() {
-                        self.saved.show_outline ^= true;
+                        if self.saved.outline_auto { self.peek_outline.open ^= true; self.peek_outline.leave = None; self.peek_outline.sticky = self.peek_outline.open; } else { self.saved.show_outline ^= true; }
                         self.mark_dirty();
                     }
                     self.settings_menu(ui, ctx);
@@ -1344,6 +1425,14 @@ impl App {
                 }
             }
             ui.add_space(2.0);
+            if ui.checkbox(&mut self.saved.tree_auto, "왼쪽 폴더 트리 자동 숨김").on_hover_text("평소엔 숨겨 두고, 마우스를 창 왼쪽 끝에 대면 나타납니다").changed() {
+                self.peek_tree = Peek::default();
+                self.mark_dirty();
+            }
+            if ui.checkbox(&mut self.saved.outline_auto, "오른쪽 목차 자동 숨김").on_hover_text("평소엔 숨겨 두고, 마우스를 창 오른쪽 끝에 대면 나타납니다").changed() {
+                self.peek_outline = Peek::default();
+                self.mark_dirty();
+            }
             if ui.checkbox(&mut self.saved.task_sort, "체크한 항목을 목록 아래로 정렬").on_hover_text("체크박스를 클릭해 체크하면 같은 목록 안에서 완료 항목이 아래로 내려갑니다 (파일 순서도 바뀜)").changed() {
                 self.mark_dirty();
             }
@@ -1546,14 +1635,29 @@ impl App {
     }
 
     fn tree_panel(&mut self, ctx: &egui::Context) {
-        if !self.saved.show_tree {
+        let auto = self.saved.tree_auto;
+        if !self.saved.show_tree && !auto {
             return;
         }
+        // 자동 숨김: 가장자리 감지 → 나와 있을 때만 본문 위에 겹쳐 그림
+        let area = ctx.available_rect();
+        let overlay = if auto {
+            let panel = egui::Rect::from_min_size(area.min, egui::vec2(self.saved.tree_w, area.height()));
+            self.peek_tree.update(ctx, area, panel, true);
+            if !self.peek_tree.open {
+                edge_hint(ctx, area, true, &self.theme);
+                return;
+            }
+            Some(area)
+        } else {
+            None
+        };
         let mut clicked = None;
         let mut new_tab = false;
         let mut gs_hit: Option<(PathBuf, usize)> = None;
         let frame = egui::Frame::new().fill(self.theme.side).inner_margin(egui::Margin::symmetric(10, 10));
-        let r = egui::SidePanel::left("tree").resizable(true).default_width(self.saved.tree_w).width_range(160.0..=600.0).frame(frame).show(ctx, |ui| {
+        let tree_w = self.saved.tree_w;
+        let (_, rect) = side_shell(ctx, "tree", true, overlay, tree_w, 160.0..=600.0, frame, |ui| {
             ui.style_mut().wrap_mode = Some(TextWrapMode::Truncate);
             match &self.vault {
                 Some(v) => {
@@ -1611,12 +1715,16 @@ impl App {
                 }
             }
         });
-        let w = r.response.rect.width().round();
-        if (w - self.saved.tree_w).abs() > 1.0 {
+        let w = rect.width().round();
+        if overlay.is_none() && (w - self.saved.tree_w).abs() > 1.0 {
             self.saved.tree_w = w;
             self.mark_dirty();
         }
         self.reveal = false;
+        if auto && (clicked.is_some() || gs_hit.is_some()) {
+            // 파일을 고르면 바로 숨김
+            self.peek_tree.open = false;
+        }
         match clicked {
             Some(p) if p.as_os_str().is_empty() => self.pick_folder(ctx),
             Some(p) => {
@@ -1640,9 +1748,25 @@ impl App {
     }
 
     fn outline_panel(&mut self, ctx: &egui::Context) {
-        if !self.saved.show_outline {
+        let auto = self.saved.outline_auto;
+        if !self.saved.show_outline && !auto {
             return;
         }
+        if self.file.is_none() {
+            return;
+        }
+        let area = ctx.available_rect();
+        let overlay = if auto {
+            let panel = egui::Rect::from_min_max(egui::pos2(area.right() - self.saved.outline_w, area.top()), area.max);
+            self.peek_outline.update(ctx, area, panel, false);
+            if !self.peek_outline.open {
+                edge_hint(ctx, area, false, &self.theme);
+                return;
+            }
+            Some(area)
+        } else {
+            None
+        };
         let Some(f) = &self.file else { return };
         // 현재 위치 헤딩: 화면 맨 위 조금 아래(읽는 줄)에 걸친 마지막 헤딩.
         // 목차로 이동한 직후에는 (문서 끝이라 더 못 내려가는 경우 포함) 클릭한 헤딩을 그대로 강조
@@ -1664,7 +1788,8 @@ impl App {
         let min_level = f.doc.headings.iter().map(|h| h.level).min().unwrap_or(1);
         let mut jump = None;
         let frame = egui::Frame::new().fill(self.theme.side).inner_margin(egui::Margin::symmetric(10, 10));
-        let r = egui::SidePanel::right("outline").resizable(true).default_width(self.saved.outline_w).width_range(160.0..=500.0).frame(frame).show(ctx, |ui| {
+        let outline_w = self.saved.outline_w;
+        let (_, rect) = side_shell(ctx, "outline", false, overlay, outline_w, 160.0..=500.0, frame, |ui| {
             ui.style_mut().wrap_mode = Some(TextWrapMode::Truncate);
             ui.label(egui::RichText::new("목차").strong());
             ui.add_space(6.0);
@@ -1698,8 +1823,8 @@ impl App {
                 }
             });
         });
-        let w = r.response.rect.width().round();
-        if (w - self.saved.outline_w).abs() > 1.0 {
+        let w = rect.width().round();
+        if overlay.is_none() && (w - self.saved.outline_w).abs() > 1.0 {
             self.saved.outline_w = w;
             self.mark_dirty();
         }
@@ -2171,4 +2296,12 @@ impl App {
         self.color_window(ctx);
         self.confirm_ui(ctx);
     }
+}
+
+/// 자동 숨김으로 숨어 있는 사이드바 자리에 얇은 표시 (마우스를 대면 나온다는 힌트)
+fn edge_hint(ctx: &egui::Context, area: egui::Rect, left: bool, th: &style::Palette) {
+    let x = if left { area.left() + 1.0 } else { area.right() - 1.0 };
+    let c = area.center().y;
+    let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new(("edge_hint", left))));
+    p.line_segment([egui::pos2(x, c - 24.0), egui::pos2(x, c + 24.0)], egui::Stroke::new(2.0_f32, th.brand.gamma_multiply(0.45)));
 }

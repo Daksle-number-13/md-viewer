@@ -36,6 +36,11 @@ pub struct Saved {
     /// 체크박스를 체크하면 완료 항목을 목록 아래로 정렬
     #[serde(default = "yes")]
     pub task_sort: bool,
+    /// 사이드바 자동 숨김 (창 가장자리에 마우스를 대면 나타남)
+    #[serde(default)]
+    pub tree_auto: bool,
+    #[serde(default)]
+    pub outline_auto: bool,
     /// Windows: 창 위치 [왼, 위, 오른, 아래] (실제 픽셀, 화면 좌표)
     #[serde(default)]
     pub win_rect: Option<[i32; 4]>,
@@ -74,6 +79,8 @@ impl Default for Saved {
             custom_point: None,
             custom_accent: None,
             task_sort: true,
+            tree_auto: false,
+            outline_auto: false,
             win_rect: None,
             width_mode: 1,
             line_gap: 1.6,
