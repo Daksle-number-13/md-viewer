@@ -14,6 +14,7 @@ mod position;
 mod render;
 mod state;
 mod style;
+mod tasks;
 mod vault;
 mod watcher;
 #[cfg(windows)]

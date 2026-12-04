@@ -400,6 +400,41 @@ impl App {
         self.pending_restore = None;
     }
 
+    /// 읽기 화면에서 체크박스 클릭: 원문 그 줄을 바꾸고 (설정 시 정렬) 바로 저장
+    fn toggle_task(&mut self, b: usize) {
+        if self.editor.is_some() {
+            return;
+        }
+        let Some(f) = &mut self.file else { return };
+        let Some(line) = f.doc.blocks.get(b).map(|bl| bl.line) else { return };
+        let mut e = match crate::editor::Editor::load(&f.path) {
+            Ok(e) => e,
+            Err(err) => {
+                self.set_status(format!("파일을 읽지 못했습니다: {err}"));
+                return;
+            }
+        };
+        let Some(t) = crate::tasks::toggle(&e.text, line, self.saved.task_sort) else {
+            self.set_status("체크박스를 찾지 못했습니다. 파일이 바뀌었을 수 있으니 잠시 뒤 다시 눌러 주세요");
+            return;
+        };
+        e.text = t;
+        match e.save(&f.path) {
+            Ok(body) => {
+                f.hash = markdown::fnv1a(body.as_bytes());
+                f.doc = markdown::parse(&e.text);
+                f.chars = e.text.chars().filter(|c| !c.is_whitespace()).count();
+                f.lines = e.text.lines().count();
+                self.ver += 1;
+                // 보던 화면 그대로 (픽셀 위치 유지)
+                self.pending_restore = None;
+                self.pending_offset = Some(self.last_offset);
+                self.refresh_search(true);
+            }
+            Err(err) => self.set_status(format!("저장하지 못했습니다: {err}")),
+        }
+    }
+
     /// Ctrl+S
     fn save_edit(&mut self) -> bool {
         let (Some(ed), Some(f)) = (&mut self.editor, &mut self.file) else { return false };
@@ -1309,6 +1344,9 @@ impl App {
                 }
             }
             ui.add_space(2.0);
+            if ui.checkbox(&mut self.saved.task_sort, "체크한 항목을 목록 아래로 정렬").on_hover_text("체크박스를 클릭해 체크하면 같은 목록 안에서 완료 항목이 아래로 내려갑니다 (파일 순서도 바뀜)").changed() {
+                self.mark_dirty();
+            }
             if ui.button("🎨  색 직접 지정 (배경·포인트·강조)…").clicked() {
                 self.color_win = true;
                 ui.close();
@@ -1925,6 +1963,10 @@ impl App {
         }
         self.last_offset = offset;
 
+        if let Some(b) = out.inner.as_deref().and_then(|l| l.strip_prefix(render::TASK_ACTION)).and_then(|n| n.parse::<usize>().ok()) {
+            self.toggle_task(b);
+            return;
+        }
         if let Some(link) = out.inner {
             // Ctrl+클릭은 새 탭으로
             self.want_new_tab = ctx.input(|i| i.modifiers.command);

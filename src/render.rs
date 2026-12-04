@@ -77,6 +77,9 @@ pub fn bold_family() -> FontFamily {
     FontFamily::Name("bold".into())
 }
 
+/// 체크박스 클릭을 링크 동작과 같은 길로 돌려보내기 위한 표시 (뒤에 블록 번호)
+pub const TASK_ACTION: &str = "\u{1}task:";
+
 pub fn block_ui(ui: &mut Ui, b: &Block, rc: &mut Rc, idx: usize) -> Option<String> {
     if b.quote == 0 {
         return inner(ui, b, rc, idx, rc.th.text);
@@ -168,8 +171,13 @@ fn inner(ui: &mut Ui, b: &Block, rc: &mut Rc, idx: usize, color: Color32) -> Opt
                 ui.spacing_mut().item_spacing.x = 0.0;
                 ui.add_space(indent);
                 // 표식 높이를 첫 줄 높이에 맞춰 글자 가운데에 오게 함
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(mw, size * rc.line), egui::Sense::hover());
+                let is_task = matches!(m, Marker::Task(_));
+                let (rect, hit) = ui.allocate_exact_size(egui::vec2(mw, size * rc.line), if is_task { egui::Sense::click() } else { egui::Sense::hover() });
                 let rect = rect.translate(egui::vec2(0.0, -size * ((rc.line - 1.0) * 0.5 + 0.06)));
+                let task_clicked = is_task && hit.clicked();
+                if is_task {
+                    hit.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("클릭해서 체크/해제 (파일에 바로 저장)");
+                }
                 let c = rect.left_center() + egui::vec2(size * 0.4, 0.0);
                 let p = ui.painter();
                 match m {
@@ -234,7 +242,8 @@ fn inner(ui: &mut Ui, b: &Block, rc: &mut Rc, idx: usize, color: Color32) -> Opt
                 let w = ui.available_width();
                 let done = matches!(m, Marker::Task(true));
                 let col = if done { rc.th.dim } else { color };
-                rich(ui, &b.spans, size, false, col, rc, &mut ord, w, Mode::Normal)
+                let r = rich(ui, &b.spans, size, false, col, rc, &mut ord, w, Mode::Normal);
+                if task_clicked { Some(format!("{TASK_ACTION}{idx}")) } else { r }
             })
             .inner
         }

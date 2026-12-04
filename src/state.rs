@@ -33,6 +33,9 @@ pub struct Saved {
     pub custom_point: Option<[u8; 3]>,
     #[serde(default)]
     pub custom_accent: Option<[u8; 3]>,
+    /// 체크박스를 체크하면 완료 항목을 목록 아래로 정렬
+    #[serde(default = "yes")]
+    pub task_sort: bool,
     /// Windows: 창 위치 [왼, 위, 오른, 아래] (실제 픽셀, 화면 좌표)
     #[serde(default)]
     pub win_rect: Option<[i32; 4]>,
@@ -70,6 +73,7 @@ impl Default for Saved {
             custom_bg: [None, None],
             custom_point: None,
             custom_accent: None,
+            task_sort: true,
             win_rect: None,
             width_mode: 1,
             line_gap: 1.6,
@@ -135,4 +139,8 @@ impl Saved {
         self.recent.retain(|x| x != p);
         self.recent.insert(0, p.to_string());
     }
+}
+
+fn yes() -> bool {
+    true
 }
