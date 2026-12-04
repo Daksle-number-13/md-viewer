@@ -120,6 +120,22 @@ Function DirLeave
   Delete "$INSTDIR\.write-test"
 FunctionEnd
 
+; 이미 설치된 상태에서 다시 설치(업그레이드)할 때: 지난번 선택을 그대로 체크해 둠
+;  - 자동 실행을 켜 두었으면 체크 유지 (안 하면 업그레이드하면서 꺼지는 문제)
+;  - 바탕화면 바로가기를 지웠으면 다시 만들지 않음
+Function .onInit
+  ReadRegStr $0 HKCU "${UNINSTKEY}" "InstallLocation"
+  ${If} $0 != ""
+    ReadRegStr $1 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${APPNAME}"
+    ${If} $1 != ""
+      !insertmacro SelectSection ${SecAutostart}
+    ${EndIf}
+    ${IfNot} ${FileExists} "$DESKTOP\${APPNAME}.lnk"
+      !insertmacro UnselectSection ${SecDesktop}
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
 Function .onInstSuccess
   ${IfNot} ${SectionIsSelected} ${SecAutostart}
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${APPNAME}"
