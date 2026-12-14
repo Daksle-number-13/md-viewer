@@ -50,7 +50,10 @@ VIAddVersionKey /LANG=1042 "LegalCopyright" "DAKSLE"
 !insertmacro MUI_LANGUAGE "Korean"
 
 !macro CloseApp
-  ; 실행 중이면 닫기 (읽기 전용 뷰어라 저장 안 된 내용이 없음)
+  ; 실행 중이면 닫기. 앱 안에서 업데이트할 때는 앱이 스스로 저장하고 닫히도록 잠시 기다림
+  ${If} ${Silent}
+    Sleep 1500
+  ${EndIf}
   nsExec::Exec 'taskkill /IM ${EXENAME} /F'
   Pop $0
   Sleep 300
@@ -139,6 +142,10 @@ FunctionEnd
 Function .onInstSuccess
   ${IfNot} ${SectionIsSelected} ${SecAutostart}
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${APPNAME}"
+  ${EndIf}
+  ; 앱 안의 '지금 업데이트'는 /S(조용히 설치)로 실행함 → 설치가 끝나면 앱을 다시 띄움
+  ${If} ${Silent}
+    Exec '"$INSTDIR\${EXENAME}"'
   ${EndIf}
 FunctionEnd
 

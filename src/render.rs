@@ -336,6 +336,13 @@ fn image_ui(ui: &mut Ui, src: &str, alt: &str, rc: &mut Rc, width: f32) -> Optio
         return r.clicked().then(|| src.to_string());
     }
     let dec = percent_decode(src);
+    // ![[보고서.pptx]] 처럼 그림이 아닌 파일을 넣은 경우: 눌러서 기본 앱으로 여는 링크로 표시
+    let ext = std::path::Path::new(&dec).extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase());
+    if ext.as_deref().is_some_and(|e| !matches!(e, "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "svg" | "ico")) {
+        let name = dec.rsplit(['/', '\\']).next().unwrap_or(&dec);
+        let r = ui.link(egui::RichText::new(format!("📎 {name}")).size(rc.size)).on_hover_text("눌러서 기본 앱으로 열기");
+        return r.clicked().then(|| format!("wiki:{dec}"));
+    }
     let mut path = rc.base_dir.map(|d| d.join(&dec)).filter(|p| p.is_file());
     if path.is_none() {
         path = rc.vault.and_then(|v| v.resolve_file(&dec, None).or_else(|| Some(v.root.join(&dec)).filter(|p| p.is_file())));

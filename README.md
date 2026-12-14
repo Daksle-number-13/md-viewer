@@ -28,6 +28,8 @@ Rust로 만든 가벼운 Markdown 전용 뷰어입니다. (실행 파일 이름�
 | 색 직접 지정 | ⚙ → 🎨 색 직접 지정에서 배경색·포인트 색·강조색을 원하는 색으로 고릅니다. 배경색은 다크/라이트 테마용을 따로 기억하고, 나머지 색(사이드바·테두리·코드 배경)은 배경색에서 자동으로 맞춥니다. |
 | 탭 | 여러 파일을 탭으로 열어 둡니다. 트리·링크·검색 결과를 가운데 클릭하거나 Ctrl+클릭하면 새 탭으로 열립니다. 끌어 놓기와 Ctrl+O도 새 탭입니다. 탭의 ×나 가운데 클릭으로 닫고, 열어 둔 탭은 다음 실행 때 그대로 복원됩니다. |
 | 폴더 전체 검색 | 왼쪽 패널의 "검색"(Ctrl+Shift+F)에서 폴더 안 모든 .md 파일을 한 번에 찾습니다. 결과는 파일별로 묶여 줄 번호와 앞뒤 문맥을 보여주고, 클릭하면 그 파일의 해당 위치로 바로 이동해 강조합니다. 대소문자는 구분하지 않습니다. |
+| 파일 링크 열기 | `[[보고서 V4.2.pptx]]`, `[글자](자료.xlsx)`, `![[첨부.docx]]`처럼 .md가 아닌 파일 링크를 누르면 PowerPoint·Excel 등 Windows 기본 앱으로 엽니다. 폴더 링크는 탐색기로 엽니다. |
+| 자동 업데이트 | 실행할 때와 하루에 한 번 새 버전을 확인해 오른쪽 아래에 알립니다. "지금 업데이트"를 누르면 내려받아 SHA-256을 확인하고 조용히 설치한 뒤 다시 실행합니다. ⚙ 설정에서 끄거나 업데이트 주소(공유 폴더 가능)를 바꿀 수 있습니다. |
 | 찾기 | Ctrl+F로 찾고, Enter는 다음, Shift+Enter는 이전입니다. F3 키도 됩니다. |
 | 링크 | `[[문서]]`, `[[문서#헤딩]]`, `[[문서\|별칭]]`, `[텍스트](다른파일.md)`, 웹 링크를 지원합니다. |
 | 표시 | 표, 코드 블록, 이미지(png/jpg/gif/bmp, `![[그림.png]]` 포함), 체크박스, 인용, 각주, YAML 머리말을 보여줍니다. |
@@ -122,7 +124,16 @@ Rust로 만든 가벼운 Markdown 전용 뷰어입니다. (실행 파일 이름�
 
 ## 설치 파일 만들기 (선택)
 
-Linux에서 `sudo apt install nsis` 후 저장소 루트에서 Windows용 exe를 빌드하고 `cd installer && LANG=C.UTF-8 makensis -DVERSION=0.12.0 setup.nsi`(한글 파일 이름 때문에 UTF-8 로캘 필요)를 실행하면 `target/DAKSLE-MD-Reader-Setup-0.12.0.exe`가 만들어집니다.
+Linux에서 `sudo apt install nsis` 후 저장소 루트에서 Windows용 exe를 빌드하고 `cd installer && LANG=C.UTF-8 makensis -DVERSION=0.13.0 setup.nsi`(한글 파일 이름 때문에 UTF-8 로캘 필요)를 실행하면 `target/DAKSLE-MD-Reader-Setup-0.13.0.exe`가 만들어집니다.
+
+## 자동 업데이트용 배포 (0.13.0~)
+
+앱은 업데이트 주소(기본 `https://github.com/Daksle-number-13/md-viewer/releases/latest/download/latest.json`)의 `latest.json`을 읽습니다. 새 버전을 낼 때는 공개 저장소 `md-viewer`에 릴리스(태그 예: `v0.13.0`)를 만들고 두 파일을 올립니다.
+
+1. `DAKSLE-MD-Reader-Setup-0.13.0.exe`
+2. `latest.json` — `{"version":"0.13.0","url":"DAKSLE-MD-Reader-Setup-0.13.0.exe","sha256":"(설치 파일 SHA-256)","notes":"바뀐 점"}` (`url`은 latest.json 기준 상대 경로 또는 전체 주소)
+
+공유 폴더로 배포할 때는 폴더에 같은 두 파일을 두고 앱 ⚙ 설정의 업데이트 주소에 폴더 경로를 적습니다. 설치 파일은 `/S`로 조용히 설치된 뒤 앱을 다시 실행합니다.
 
 ## 코드 구조 (나중에 기능을 추가할 때 참고)
 
@@ -139,6 +150,8 @@ Linux에서 `sudo apt install nsis` 후 저장소 루트에서 Windows용 exe를
 | `src/render.rs` | 블록 그리기. Mermaid나 수식을 추가할 때는 `Kind::Code { lang }`에서 분기 |
 | `src/position.rs` | 보던 위치 기억/복원 (헤딩 + 블록 해시 + 블록 안 비율) |
 | `src/vault.rs` | 폴더 트리, `[[위키링크]]` 색인 |
+| `src/shell.rs` | pptx·xlsx 등 문서가 아닌 파일·폴더를 Windows 기본 앱으로 열기 |
+| `src/update.rs` | 새 버전 확인(latest.json)·내려받기(WinHTTP)·SHA-256 검증·조용히 설치 |
 | `src/watcher.rs` | 파일 변경 감시 (notify) |
 | `src/assoc.rs` | Windows .md 연결 등록 (HKCU 레지스트리) |
 | `src/style.rs` | 색상, 여백 등 화면 스타일, 사용자 지정 색(customize) |
