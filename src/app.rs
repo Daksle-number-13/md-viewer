@@ -779,6 +779,8 @@ impl App {
     fn follow_link(&mut self, ctx: &egui::Context, link: &str) {
         let from = self.file.as_ref().map(|f| f.path.clone());
         if let Some(w) = link.strip_prefix("wiki:") {
+            // 표 안의 [[경로\|별칭]]: 표 칸 구분용 \ 가 경로 끝에 붙어 옴
+            let w = w.trim_end_matches('\\').trim();
             let (name, head) = match w.split_once('#') {
                 Some((n, h)) => (n, Some(h.to_string())),
                 None => (w, None),
@@ -794,9 +796,13 @@ impl App {
                 self.open_file(ctx, &p, head);
                 return;
             }
-            match self.resolve_any_file(name, from.as_deref()) {
+            let found = self.resolve_any_file(name, from.as_deref()).or_else(|| self.resolve_any_file(&format!("{name}.md"), from.as_deref()));
+            match found {
                 Some(p) if vault::is_md(&p) => self.open_file(ctx, &p, head),
                 Some(p) => self.open_external(&p),
+                None if Path::new(name).extension().is_some_and(|e| !vault::is_md(Path::new(name)) && e.len() <= 5 && !e.to_string_lossy().chars().all(|c| c.is_ascii_digit())) => {
+                    self.set_status(format!("파일을 찾을 수 없습니다: {name} (열린 폴더·옵시디언 볼트 안에서 찾지 못함)"))
+                }
                 None => self.set_status(format!("문서를 찾을 수 없습니다: {name}")),
             }
             return;
@@ -841,20 +847,8 @@ impl App {
         }
     }
 
-    /// [[파일.확장자]] 또는 [[폴더/파일.확장자]] → 실제 파일 (현재 문서 기준 상대 경로 → 폴더 루트 → 같은 이름 검색 순)
     fn resolve_any_file(&self, name: &str, from: Option<&Path>) -> Option<PathBuf> {
-        let name = name.trim();
-        if name.is_empty() {
-            return None;
-        }
-        let bases = [from.and_then(|f| f.parent()).map(Path::to_path_buf), self.vault.as_ref().map(|v| v.root.clone())];
-        for b in bases.into_iter().flatten() {
-            let p = b.join(name);
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-        self.vault.as_ref().and_then(|v| v.resolve_file(name, from))
+        vault::resolve_any(self.vault.as_ref(), name, from)
     }
 
     /// md 가 아닌 파일(pptx·xlsx·pdf 등)이나 폴더는 Windows 기본 앱으로 연다

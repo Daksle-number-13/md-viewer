@@ -452,3 +452,21 @@ mod tests {
         assert_eq!(lines, vec![0, 2, 5, 6, 8, 10]);
     }
 }
+
+#[cfg(test)]
+mod table_wiki {
+    #[test]
+    fn table_wikilink_has_trailing_backslash() {
+        // pulldown-cmark 는 표 안 [[경로\|별칭]] 의 경로 끝에 \ 를 남김 → app::follow_link 에서 잘라냄
+        let d = super::parse("|a|b|\n|-|-|\n|x|[[폴더/노트\\|상세]]|\n");
+        let mut links = vec![];
+        for b in &d.blocks {
+            if let super::Kind::Table { rows, .. } = &b.kind {
+                for c in rows.iter().flatten().flatten() {
+                    if let Some(l) = &c.link { links.push(l.clone()); }
+                }
+            }
+        }
+        assert!(links.iter().any(|l| l.trim_end_matches('\\') == "wiki:폴더/노트"), "{links:?}");
+    }
+}
