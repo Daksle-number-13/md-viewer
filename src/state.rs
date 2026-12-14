@@ -59,6 +59,15 @@ pub struct Saved {
     /// 열린 탭(파일 경로)과 현재 탭 번호
     pub tabs: Vec<String>,
     pub tab: usize,
+    /// 새 버전 자동 확인 (켜 두면 실행할 때와 하루에 한 번)
+    #[serde(default = "yes")]
+    pub update_auto: bool,
+    /// 업데이트 주소 (비우면 기본 GitHub 주소). https 주소 또는 latest.json 이 있는 폴더 경로
+    #[serde(default)]
+    pub update_source: String,
+    /// "이 버전 건너뛰기"를 누른 버전
+    #[serde(default)]
+    pub update_skip: String,
 }
 
 impl Default for Saved {
@@ -92,6 +101,9 @@ impl Default for Saved {
             font: 0,
             tabs: vec![],
             tab: 0,
+            update_auto: true,
+            update_source: String::new(),
+            update_skip: String::new(),
         }
     }
 }

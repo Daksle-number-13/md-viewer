@@ -99,6 +99,30 @@ pub struct App {
     /// 자동 숨김 사이드바가 지금 나와 있는지 (왼쪽 트리, 오른쪽 목차)
     peek_tree: Peek,
     peek_outline: Peek,
+    /// 새 버전 확인·업데이트
+    upd: Upd,
+}
+
+/// 새 버전 확인·업데이트 상태
+struct Upd {
+    rx: Option<Receiver<crate::update::Msg>>,
+    /// 찾은 새 버전
+    info: Option<crate::update::Info>,
+    /// 알림 창을 띄울지
+    show: bool,
+    /// 사용자가 직접 '업데이트 확인'을 눌렀는지 (최신이면 그렇다고 알려 줌)
+    manual: bool,
+    /// 내려받는 중 진행률 (0~1000)
+    progress: Option<std::sync::Arc<std::sync::atomic::AtomicU32>>,
+    err: Option<String>,
+    next_check: Instant,
+}
+
+impl Default for Upd {
+    fn default() -> Self {
+        // 시작하고 잠시 뒤 확인 (첫 화면을 늦추지 않도록)
+        Upd { rx: None, info: None, show: false, manual: false, progress: None, err: None, next_check: Instant::now() + Duration::from_secs(4) }
+    }
 }
 
 /// 자동 숨김 사이드바 상태
@@ -267,6 +291,7 @@ impl App {
             color_win: false,
             peek_tree: Peek::default(),
             peek_outline: Peek::default(),
+            upd: Upd::default(),
         };
         #[cfg(windows)]
         if let Some(r) = app.saved.win_rect {
@@ -754,6 +779,8 @@ impl App {
     fn follow_link(&mut self, ctx: &egui::Context, link: &str) {
         let from = self.file.as_ref().map(|f| f.path.clone());
         if let Some(w) = link.strip_prefix("wiki:") {
+            // 표 안의 [[경로\|별칭]]: 표 칸 구분용 \ 가 경로 끝에 붙어 옴
+            let w = w.trim_end_matches('\\').trim();
             let (name, head) = match w.split_once('#') {
                 Some((n, h)) => (n, Some(h.to_string())),
                 None => (w, None),
@@ -764,9 +791,29 @@ impl App {
                 }
                 return;
             }
-            match self.vault.as_ref().and_then(|v| v.resolve_note(name, from.as_deref())) {
-                Some(p) => self.open_file(ctx, &p, head),
+            // 1) md 문서  2) 그 밖의 파일([[보고서 V4.2.pptx]] 등) → 기본 앱으로 열기
+            if let Some(p) = self.vault.as_ref().and_then(|v| v.resolve_note(name, from.as_deref())) {
+                self.open_file(ctx, &p, head);
+                return;
+            }
+            let found = self.resolve_any_file(name, from.as_deref()).or_else(|| self.resolve_any_file(&format!("{name}.md"), from.as_deref()));
+            match found {
+                Some(p) if vault::is_md(&p) => self.open_file(ctx, &p, head),
+                Some(p) => self.open_external(&p),
+                None if Path::new(name).extension().is_some_and(|e| !vault::is_md(Path::new(name)) && e.len() <= 5 && !e.to_string_lossy().chars().all(|c| c.is_ascii_digit())) => {
+                    self.set_status(format!("파일을 찾을 수 없습니다: {name} (열린 폴더·옵시디언 볼트 안에서 찾지 못함)"))
+                }
                 None => self.set_status(format!("문서를 찾을 수 없습니다: {name}")),
+            }
+            return;
+        }
+        if let Some(p) = crate::shell::file_url_to_path(link) {
+            if p.is_file() && vault::is_md(&p) {
+                self.open_file(ctx, &p, None);
+            } else if p.exists() {
+                self.open_external(&p);
+            } else {
+                self.set_status(format!("링크 대상을 찾을 수 없습니다: {}", p.display()));
             }
             return;
         }
@@ -791,9 +838,25 @@ impl App {
         if p.is_file() && vault::is_md(&p) {
             self.open_file(ctx, &p, head);
         } else if p.exists() {
-            ctx.open_url(egui::OpenUrl::new_tab(format!("file:///{}", p.to_string_lossy().replace('\\', "/"))));
+            self.open_external(&p);
+        } else if let Some(p) = self.vault.as_ref().and_then(|v| v.resolve_file(&rel, from.as_deref())) {
+            // 경로가 어긋나도 폴더 안에 같은 이름의 파일이 하나 있으면 그것을 연다 (옵시디언과 같은 방식)
+            if vault::is_md(&p) { self.open_file(ctx, &p, head) } else { self.open_external(&p) }
         } else {
             self.set_status(format!("링크 대상을 찾을 수 없습니다: {rel}"));
+        }
+    }
+
+    fn resolve_any_file(&self, name: &str, from: Option<&Path>) -> Option<PathBuf> {
+        vault::resolve_any(self.vault.as_ref(), name, from)
+    }
+
+    /// md 가 아닌 파일(pptx·xlsx·pdf 등)이나 폴더는 Windows 기본 앱으로 연다
+    fn open_external(&mut self, p: &Path) {
+        let name = p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        match crate::shell::open_default(p) {
+            Ok(()) => self.set_status(format!("기본 앱으로 여는 중: {name}")),
+            Err(e) => self.set_status(format!("{name}: {e}")),
         }
     }
 
@@ -1515,6 +1578,33 @@ impl App {
                 self.rescan_due = Some(Instant::now());
                 ctx.request_repaint();
                 ui.close();
+            }
+            ui.separator();
+            ui.label(egui::RichText::new(format!("업데이트 · 지금 버전 v{}", crate::update::CURRENT)).small().weak());
+            if ui.checkbox(&mut self.saved.update_auto, "새 버전 자동 확인").on_hover_text("실행할 때와 하루에 한 번 새 버전이 있는지 확인하고, 있으면 오른쪽 아래에 알려 줍니다").changed() {
+                self.mark_dirty();
+            }
+            if let Some(i) = self.upd.info.clone() {
+                if ui.button(format!("⬆  새 버전 v{} 설치…", i.version)).clicked() {
+                    self.upd.show = true;
+                    ui.close();
+                }
+            } else if ui.add_enabled(self.upd.rx.is_none(), egui::Button::new("⟳  지금 업데이트 확인")).clicked() {
+                self.start_update_check(ctx, true);
+                ui.close();
+            }
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("주소").small().weak());
+                let r = ui.add(egui::TextEdit::singleline(&mut self.saved.update_source).hint_text("비우면 기본 (GitHub)").desired_width(190.0))
+                    .on_hover_text(format!("latest.json 이 있는 https 주소 또는 공유 폴더 경로\n기본: {}", crate::update::DEFAULT_SOURCE));
+                if r.changed() {
+                    self.mark_dirty();
+                }
+            });
+            if let Some(e) = &self.upd.err {
+                if self.upd.info.is_none() {
+                    ui.label(egui::RichText::new(format!("마지막 확인 실패: {e}")).small().color(self.theme.dim));
+                }
             }
         })
         .response
@@ -2294,7 +2384,163 @@ impl App {
         self.central(ctx);
         self.window_frame(ctx);
         self.color_window(ctx);
+        self.update_tick(ctx);
+        self.update_window(ctx);
         self.confirm_ui(ctx);
+    }
+
+    fn update_source(&self) -> String {
+        let s = self.saved.update_source.trim();
+        if s.is_empty() { crate::update::DEFAULT_SOURCE.to_string() } else { s.to_string() }
+    }
+
+    fn start_update_check(&mut self, ctx: &egui::Context, manual: bool) {
+        if self.upd.rx.is_some() {
+            return;
+        }
+        self.upd.manual = manual;
+        self.upd.err = None;
+        self.upd.next_check = Instant::now() + Duration::from_secs(24 * 3600);
+        self.upd.rx = Some(crate::update::check(self.update_source(), ctx.clone()));
+        if manual {
+            self.set_status("새 버전 확인 중…");
+        }
+    }
+
+    /// 자동 확인 시각 처리 + 백그라운드 결과 받기
+    fn update_tick(&mut self, ctx: &egui::Context) {
+        use crate::update::Msg;
+        let now = Instant::now();
+        if self.saved.update_auto && self.upd.rx.is_none() && self.upd.progress.is_none() {
+            if now >= self.upd.next_check {
+                self.start_update_check(ctx, false);
+            } else {
+                ctx.request_repaint_after(self.upd.next_check - now);
+            }
+        }
+        let Some(rx) = &self.upd.rx else { return };
+        let Ok(msg) = rx.try_recv() else {
+            if self.upd.progress.is_some() {
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+            return;
+        };
+        self.upd.rx = None;
+        match msg {
+            Msg::Checked(Ok(Some(info))) => {
+                if self.upd.manual || info.version != self.saved.update_skip {
+                    self.upd.show = true;
+                }
+                if self.upd.manual {
+                    self.status = None;
+                }
+                self.upd.info = Some(info);
+            }
+            Msg::Checked(Ok(None)) => {
+                self.upd.info = None;
+                if self.upd.manual {
+                    self.set_status(format!("최신 버전을 쓰고 있습니다 (v{})", crate::update::CURRENT));
+                }
+            }
+            Msg::Checked(Err(e)) => {
+                // 자동 확인 실패(인터넷 끊김 등)는 조용히 넘어가고 설정 메뉴에만 표시
+                if self.upd.manual {
+                    self.set_status(format!("업데이트 확인 실패: {e}"));
+                }
+                self.upd.err = Some(e);
+            }
+            Msg::Downloaded(Ok(path)) => {
+                self.upd.progress = None;
+                // 설치 프로그램이 이 창을 닫기 전에 읽던 위치·창 위치를 먼저 저장
+                eframe::App::on_exit(self, None);
+                match crate::update::run_installer(&path) {
+                    Ok(()) => {
+                        self.allow_close = true;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    Err(e) => self.upd.err = Some(e),
+                }
+            }
+            Msg::Downloaded(Err(e)) => {
+                self.upd.progress = None;
+                self.upd.err = Some(e);
+            }
+        }
+    }
+
+    /// 새 버전 알림 창 (오른쪽 아래)
+    fn update_window(&mut self, ctx: &egui::Context) {
+        if !self.upd.show {
+            return;
+        }
+        let Some(info) = self.upd.info.clone() else {
+            self.upd.show = false;
+            return;
+        };
+        let mut open = true;
+        let mut act = 0;
+        egui::Window::new("새 버전이 있습니다")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-18.0, -40.0))
+            .show(ctx, |ui| {
+                ui.set_width(320.0);
+                ui.label(egui::RichText::new(format!("DAKSLE MD Reader v{}", info.version)).strong().size(16.0));
+                ui.label(egui::RichText::new(format!("지금 쓰는 버전: v{}", crate::update::CURRENT)).small().weak());
+                if !info.notes.trim().is_empty() {
+                    ui.add_space(6.0);
+                    egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
+                        ui.label(info.notes.trim());
+                    });
+                }
+                ui.add_space(8.0);
+                if let Some(p) = &self.upd.progress {
+                    let v = p.load(std::sync::atomic::Ordering::Relaxed) as f32 / 1000.0;
+                    ui.add(egui::ProgressBar::new(v).show_percentage().text(if v <= 0.0 { "내려받는 중…".into() } else { format!("내려받는 중… {:.0}%", v * 100.0) }));
+                    ui.label(egui::RichText::new("다 받으면 창이 닫히고, 설치 후 자동으로 다시 열립니다").small().weak());
+                    return;
+                }
+                if let Some(e) = &self.upd.err {
+                    ui.label(egui::RichText::new(e).color(egui::Color32::from_rgb(230, 90, 80)));
+                    ui.add_space(4.0);
+                }
+                ui.horizontal(|ui| {
+                    let b = self.theme.brand;
+                    let fg = if b.r() as u32 + b.g() as u32 + b.b() as u32 > 380 { egui::Color32::from_rgb(20, 20, 24) } else { egui::Color32::WHITE };
+                    if ui.add(egui::Button::new(egui::RichText::new("지금 업데이트").strong().color(fg)).fill(b).min_size(egui::vec2(96.0, 30.0))).on_hover_text("내려받아 설치하고 다시 실행합니다 (설정·읽던 위치는 그대로)").clicked() {
+                        act = 1;
+                    }
+                    if ui.add(egui::Button::new("나중에").min_size(egui::vec2(64.0, 30.0))).clicked() {
+                        act = 2;
+                    }
+                    if ui.add(egui::Button::new("이 버전 건너뛰기").min_size(egui::vec2(64.0, 30.0))).on_hover_text("다음 새 버전이 나올 때까지 알리지 않습니다").clicked() {
+                        act = 3;
+                    }
+                });
+            });
+        if !open {
+            act = 2;
+        }
+        match act {
+            1 => {
+                if self.editor.as_ref().is_some_and(|e| e.dirty()) {
+                    self.upd.err = Some("편집 중인 내용을 먼저 저장해 주세요 (Ctrl+S)".into());
+                } else {
+                    self.upd.err = None;
+                    let (rx, prog) = crate::update::download(info, ctx.clone());
+                    self.upd.rx = Some(rx);
+                    self.upd.progress = Some(prog);
+                }
+            }
+            2 => self.upd.show = false,
+            3 => {
+                self.saved.update_skip = info.version;
+                self.upd.show = false;
+                self.mark_dirty();
+            }
+            _ => {}
+        }
     }
 }
 

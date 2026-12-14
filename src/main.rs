@@ -12,9 +12,11 @@ mod ipc;
 mod markdown;
 mod position;
 mod render;
+mod shell;
 mod state;
 mod style;
 mod tasks;
+mod update;
 mod vault;
 mod watcher;
 #[cfg(windows)]
