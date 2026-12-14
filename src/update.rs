@@ -111,6 +111,7 @@ fn check_now(source: &str) -> Result<Option<Info>, String> {
 pub fn check(source: String, ctx: eframe::egui::Context) -> Receiver<Msg> {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
+        clean_old_downloads();
         let r = check_now(&source);
         let _ = tx.send(Msg::Checked(r));
         ctx.request_repaint();
@@ -155,9 +156,50 @@ pub fn sha256_hex(data: &[u8]) -> String {
     Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// 설치 파일을 조용히 실행 (/S). 설치 프로그램이 이 앱을 닫고 덮어쓴 뒤 다시 실행한다.
-pub fn run_installer(path: &std::path::Path) -> Result<(), String> {
-    std::process::Command::new(path).arg("/S").spawn().map(|_| ()).map_err(|e| format!("설치 프로그램 실행 실패: {e}"))
+/// 설치 파일 실행. 설치형이면 조용히(/S) 덮어쓰고 다시 실행, zip(설치 없이)으로 쓰는 중이면 설치 화면을 보여 줌
+pub fn run_installer(path: &std::path::Path, silent: bool) -> Result<(), String> {
+    let mut c = std::process::Command::new(path);
+    if silent {
+        c.arg("/S");
+    }
+    c.spawn().map(|_| ()).map_err(|e| format!("설치 프로그램 실행 실패: {e}"))
+}
+
+/// 설치 프로그램으로 설치된 exe 인지 (zip 으로 풀어 쓰는 exe 는 false → 조용히 설치하면 다른 곳에 깔리므로)
+#[cfg(windows)]
+pub fn is_installed() -> bool {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+    let w = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let key = w(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\DAKSLE MD Reader");
+    let val = w("InstallLocation");
+    let mut buf = vec![0u16; 1024];
+    let mut len = (buf.len() * 2) as u32;
+    // 한글 경로도 그대로 읽도록 reg.exe 출력(CP949) 대신 레지스트리 API 사용
+    let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), val.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), buf.as_mut_ptr() as *mut _, &mut len) };
+    if r != 0 {
+        return false;
+    }
+    let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    let loc = String::from_utf16_lossy(&buf[..n]);
+    let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_string_lossy().replace(r"\\?\", "")));
+    exe_dir.is_some_and(|d| d.trim_end_matches('\\').to_lowercase() == loc.trim().trim_end_matches('\\').to_lowercase())
+}
+
+#[cfg(not(windows))]
+pub fn is_installed() -> bool {
+    true
+}
+
+/// 지난 업데이트 때 내려받은 설치 파일 지우기 (1시간 지난 것만: 막 끝난 설치 프로그램은 남겨 둠)
+pub fn clean_old_downloads() {
+    let dir = std::env::temp_dir().join("DAKSLE-MD-Reader-update");
+    let Ok(rd) = std::fs::read_dir(&dir) else { return };
+    for e in rd.flatten() {
+        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|d| d.as_secs() > 3600);
+        if old {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
 }
 
 #[cfg(windows)]
