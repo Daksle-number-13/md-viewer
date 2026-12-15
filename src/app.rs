@@ -278,7 +278,7 @@ impl App {
             tree_filter: String::new(),
             content_h: 0.0,
             doc_end: 0.0,
-            logo: image::load_from_memory(include_bytes!("../assets/icon64.png")).ok().map(|i| {
+            logo: image::load_from_memory(include_bytes!("../assets/logo128.png")).ok().map(|i| {
                 let i = i.into_rgba8();
                 let ci = egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], &i);
                 ctx.load_texture("logo", ci, egui::TextureOptions::LINEAR)
