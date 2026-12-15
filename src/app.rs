@@ -101,7 +101,14 @@ pub struct App {
     peek_outline: Peek,
     /// 새 버전 확인·업데이트
     upd: Upd,
+    /// 열린 폴더 밖 파일 찾기용 볼트 이름 색인 (볼트 최상위, 색인)
+    name_index: Option<(PathBuf, vault::NameIndex)>,
+    /// 만드는 중인 이름 색인과, 다 되면 열 링크 (이름, 헤딩, 현재 문서)
+    name_find: Option<NameFind>,
 }
+
+type NameFind = (Receiver<(PathBuf, vault::NameIndex)>, String, Option<String>, Option<PathBuf>);
+
 
 /// 새 버전 확인·업데이트 상태
 struct Upd {
@@ -116,12 +123,20 @@ struct Upd {
     progress: Option<std::sync::Arc<std::sync::atomic::AtomicU32>>,
     err: Option<String>,
     next_check: Instant,
+    /// 설치형인지 (zip 으로 쓰는 중이면 false). 처음 필요할 때 레지스트리에서 읽음
+    installed: Option<bool>,
+}
+
+impl Upd {
+    fn installed(&mut self) -> bool {
+        *self.installed.get_or_insert_with(crate::update::is_installed)
+    }
 }
 
 impl Default for Upd {
     fn default() -> Self {
         // 시작하고 잠시 뒤 확인 (첫 화면을 늦추지 않도록)
-        Upd { rx: None, info: None, show: false, manual: false, progress: None, err: None, next_check: Instant::now() + Duration::from_secs(4) }
+        Upd { rx: None, info: None, show: false, manual: false, progress: None, err: None, next_check: Instant::now() + Duration::from_secs(4), installed: None }
     }
 }
 
@@ -263,7 +278,7 @@ impl App {
             tree_filter: String::new(),
             content_h: 0.0,
             doc_end: 0.0,
-            logo: image::load_from_memory(include_bytes!("../assets/icon64.png")).ok().map(|i| {
+            logo: image::load_from_memory(include_bytes!("../assets/logo128.png")).ok().map(|i| {
                 let i = i.into_rgba8();
                 let ci = egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], &i);
                 ctx.load_texture("logo", ci, egui::TextureOptions::LINEAR)
@@ -292,6 +307,8 @@ impl App {
             peek_tree: Peek::default(),
             peek_outline: Peek::default(),
             upd: Upd::default(),
+            name_index: None,
+            name_find: None,
         };
         #[cfg(windows)]
         if let Some(r) = app.saved.win_rect {
@@ -796,14 +813,11 @@ impl App {
                 self.open_file(ctx, &p, head);
                 return;
             }
-            let found = self.resolve_any_file(name, from.as_deref()).or_else(|| self.resolve_any_file(&format!("{name}.md"), from.as_deref()));
+            let found = vault::resolve_quick(self.vault.as_ref(), name, from.as_deref()).or_else(|| vault::resolve_quick(self.vault.as_ref(), &format!("{name}.md"), from.as_deref()));
             match found {
-                Some(p) if vault::is_md(&p) => self.open_file(ctx, &p, head),
-                Some(p) => self.open_external(&p),
-                None if Path::new(name).extension().is_some_and(|e| !vault::is_md(Path::new(name)) && e.len() <= 5 && !e.to_string_lossy().chars().all(|c| c.is_ascii_digit())) => {
-                    self.set_status(format!("파일을 찾을 수 없습니다: {name} (열린 폴더·옵시디언 볼트 안에서 찾지 못함)"))
-                }
-                None => self.set_status(format!("문서를 찾을 수 없습니다: {name}")),
+                Some(p) => self.open_found(ctx, &p, head),
+                // 열린 폴더 밖(옵시디언 볼트의 다른 폴더): 볼트 이름 색인으로 찾음. 색인이 없으면 백그라운드에서 만든 뒤 이어서 엶
+                None => self.find_in_vault(ctx, name.to_string(), head, from),
             }
             return;
         }
@@ -847,8 +861,57 @@ impl App {
         }
     }
 
-    fn resolve_any_file(&self, name: &str, from: Option<&Path>) -> Option<PathBuf> {
-        vault::resolve_any(self.vault.as_ref(), name, from)
+    fn open_found(&mut self, ctx: &egui::Context, p: &Path, head: Option<String>) {
+        if vault::is_md(p) { self.open_file(ctx, p, head) } else { self.open_external(p) }
+    }
+
+    fn find_in_vault(&mut self, ctx: &egui::Context, name: String, head: Option<String>, from: Option<PathBuf>) {
+        let Some(root) = vault::search_root(self.vault.as_ref(), from.as_deref()) else {
+            self.not_found(&name);
+            return;
+        };
+        if let Some((r, idx)) = &self.name_index {
+            if *r == root {
+                if let Some(p) = vault::lookup(idx, &name, from.as_deref()).or_else(|| vault::lookup(idx, &format!("{name}.md"), from.as_deref())) {
+                    self.open_found(ctx, &p, head);
+                    return;
+                }
+            }
+        }
+        // 색인이 없거나 오래돼서 못 찾음 → 새로 만듦 (큰 볼트에서도 화면이 멈추지 않도록 백그라운드)
+        let (tx, rx) = std::sync::mpsc::channel();
+        let c = ctx.clone();
+        let r2 = root.clone();
+        std::thread::spawn(move || {
+            let idx = vault::index_names(&r2);
+            let _ = tx.send((r2, idx));
+            c.request_repaint();
+        });
+        self.set_status(format!("볼트에서 찾는 중… {name}"));
+        self.name_find = Some((rx, name, head, from));
+    }
+
+    /// 백그라운드 이름 색인 결과 받기
+    fn poll_name_find(&mut self, ctx: &egui::Context) {
+        let Some((rx, ..)) = &self.name_find else { return };
+        let Ok((root, idx)) = rx.try_recv() else { return };
+        let (_, name, head, from) = self.name_find.take().unwrap();
+        let p = vault::lookup(&idx, &name, from.as_deref()).or_else(|| vault::lookup(&idx, &format!("{name}.md"), from.as_deref()));
+        self.name_index = Some((root, idx));
+        match p {
+            Some(p) => self.open_found(ctx, &p, head),
+            None => self.not_found(&name),
+        }
+    }
+
+    fn not_found(&mut self, name: &str) {
+        let p = Path::new(name);
+        let is_file = p.extension().is_some_and(|e| !vault::is_md(p) && e.len() <= 5 && !e.to_string_lossy().chars().all(|c| c.is_ascii_digit()));
+        if is_file {
+            self.set_status(format!("파일을 찾을 수 없습니다: {name} (열린 폴더·옵시디언 볼트 안에서 찾지 못함)"));
+        } else {
+            self.set_status(format!("문서를 찾을 수 없습니다: {name}"));
+        }
     }
 
     /// md 가 아닌 파일(pptx·xlsx·pdf 등)이나 폴더는 Windows 기본 앱으로 연다
@@ -2384,6 +2447,7 @@ impl App {
         self.central(ctx);
         self.window_frame(ctx);
         self.color_window(ctx);
+        self.poll_name_find(ctx);
         self.update_tick(ctx);
         self.update_window(ctx);
         self.confirm_ui(ctx);
@@ -2453,7 +2517,7 @@ impl App {
                 self.upd.progress = None;
                 // 설치 프로그램이 이 창을 닫기 전에 읽던 위치·창 위치를 먼저 저장
                 eframe::App::on_exit(self, None);
-                match crate::update::run_installer(&path) {
+                match crate::update::run_installer(&path, self.upd.installed()) {
                     Ok(()) => {
                         self.allow_close = true;
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -2479,6 +2543,7 @@ impl App {
         };
         let mut open = true;
         let mut act = 0;
+        let installed = self.upd.installed();
         egui::Window::new("새 버전이 있습니다")
             .open(&mut open)
             .collapsible(false)
@@ -2498,8 +2563,12 @@ impl App {
                 if let Some(p) = &self.upd.progress {
                     let v = p.load(std::sync::atomic::Ordering::Relaxed) as f32 / 1000.0;
                     ui.add(egui::ProgressBar::new(v).show_percentage().text(if v <= 0.0 { "내려받는 중…".into() } else { format!("내려받는 중… {:.0}%", v * 100.0) }));
-                    ui.label(egui::RichText::new("다 받으면 창이 닫히고, 설치 후 자동으로 다시 열립니다").small().weak());
+                    ui.label(egui::RichText::new(if installed { "다 받으면 창이 닫히고, 설치 후 자동으로 다시 열립니다" } else { "다 받으면 창이 닫히고 설치 화면이 열립니다" }).small().weak());
                     return;
+                }
+                if !installed {
+                    ui.label(egui::RichText::new("지금은 설치 없이(zip) 쓰고 있습니다. '지금 업데이트'를 누르면 설치 화면이 열리고, 설치 후에는 시작 메뉴의 DAKSLE MD Reader를 쓰시면 됩니다. 지금 쓰는 zip 폴더의 파일은 지워도 됩니다.").small().color(self.theme.dim));
+                    ui.add_space(4.0);
                 }
                 if let Some(e) = &self.upd.err {
                     ui.label(egui::RichText::new(e).color(egui::Color32::from_rgb(230, 90, 80)));

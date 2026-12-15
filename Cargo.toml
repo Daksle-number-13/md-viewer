@@ -1,6 +1,6 @@
 [package]
 name = "md-viewer"
-version = "0.13.1"
+version = "0.14.0"
 edition = "2024"
 description = "가벼운 Markdown 전용 뷰어 (읽던 위치 기억 + 외부 수정 시 자동 새로고침)"
 
@@ -17,7 +17,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 [target.'cfg(windows)'.dependencies]
 rfd = { version = "0.18", default-features = false }
 raw-window-handle = "0.6"
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_Networking_WinHttp"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_Networking_WinHttp", "Win32_System_Registry"] }
 
 [profile.release]
 opt-level = 3

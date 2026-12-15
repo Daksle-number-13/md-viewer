@@ -79,10 +79,9 @@ impl Vault {
     }
 }
 
-/// [[파일.확장자]] 또는 [[폴더/파일.확장자]] → 실제 파일. 찾는 순서:
-/// 1) 현재 문서 폴더와 그 상위 폴더들 기준 경로 (옵시디언은 볼트 최상위 기준 경로를 씀)
-/// 2) 열린 폴더 색인에서 같은 이름  3) 옵시디언 볼트(.obsidian 이 있는 폴더) 전체에서 같은 이름
-pub fn resolve_any(vault: Option<&Vault>, name: &str, from: Option<&Path>) -> Option<PathBuf> {
+/// [[파일.확장자]] 또는 [[폴더/파일.확장자]] → 실제 파일 (빠른 방법만, 폴더 전체를 뒤지지 않음):
+/// 1) 현재 문서 폴더와 그 상위 폴더들 기준 경로 (옵시디언은 볼트 최상위 기준 경로를 씀)  2) 열린 폴더 색인에서 같은 이름
+pub fn resolve_quick(vault: Option<&Vault>, name: &str, from: Option<&Path>) -> Option<PathBuf> {
     let name = name.trim().trim_start_matches(['/', '\\']);
     if name.is_empty() {
         return None;
@@ -97,12 +96,12 @@ pub fn resolve_any(vault: Option<&Vault>, name: &str, from: Option<&Path>) -> Op
             return Some(p);
         }
     }
-    if let Some(p) = vault.and_then(|v| v.resolve_file(name, from)) {
-        return Some(p);
-    }
-    // 열린 폴더 밖(옵시디언 볼트의 다른 폴더)이나 색인 한도를 넘은 큰 폴더
-    let root = from.and_then(obsidian_root).or_else(|| vault.map(|v| v.root.clone()))?;
-    find_by_name(&root, name, from)
+    vault.and_then(|v| v.resolve_file(name, from))
+}
+
+/// 빠른 방법으로 못 찾았을 때 뒤질 폴더: 옵시디언 볼트(.obsidian 이 있는 폴더), 없으면 열린 폴더
+pub fn search_root(vault: Option<&Vault>, from: Option<&Path>) -> Option<PathBuf> {
+    from.and_then(obsidian_root).or_else(|| vault.map(|v| v.root.clone()))
 }
 
 /// 옵시디언 볼트 최상위 폴더 (.obsidian 폴더가 있는 가장 가까운 상위 폴더)
@@ -110,18 +109,20 @@ pub fn obsidian_root(from: &Path) -> Option<PathBuf> {
     from.ancestors().skip(1).find(|d| d.join(".obsidian").is_dir()).map(Path::to_path_buf)
 }
 
-/// 폴더 아래에서 이름이 같은 파일 찾기 (열린 폴더 밖에 있는 첨부 파일용, 최대 10만 항목)
-pub fn find_by_name(root: &Path, name: &str, from: Option<&Path>) -> Option<PathBuf> {
-    let want = key(name.rsplit(['/', '\\']).next().unwrap_or(name).trim());
-    let mut found = vec![];
+/// 이름 → 경로 색인 (열린 폴더 밖 첨부 파일 찾기용, 백그라운드에서 만들고 재사용)
+pub type NameIndex = HashMap<String, Vec<PathBuf>>;
+
+/// 폴더 아래 모든 파일의 이름 색인 (최대 20만 항목)
+pub fn index_names(root: &Path) -> NameIndex {
+    let mut idx = NameIndex::new();
     let mut stack = vec![(root.to_path_buf(), 0usize)];
     let mut count = 0usize;
     while let Some((dir, depth)) = stack.pop() {
         let Ok(rd) = std::fs::read_dir(&dir) else { continue };
         for e in rd.flatten() {
             count += 1;
-            if count > 100_000 {
-                return pick_nearest(&found, from);
+            if count > 200_000 {
+                return idx;
             }
             let n = e.file_name().to_string_lossy().into_owned();
             if n.starts_with('.') || n == "node_modules" {
@@ -132,12 +133,25 @@ pub fn find_by_name(root: &Path, name: &str, from: Option<&Path>) -> Option<Path
                 if depth < 20 {
                     stack.push((e.path(), depth + 1));
                 }
-            } else if key(&n) == want {
-                found.push(e.path());
+            } else {
+                idx.entry(key(&n)).or_default().push(e.path());
             }
         }
     }
-    pick_nearest(&found, from)
+    idx
+}
+
+/// 색인에서 같은 이름 찾기 (지금도 있는 파일만, 현재 문서와 가까운 것 우선)
+pub fn lookup(idx: &NameIndex, name: &str, from: Option<&Path>) -> Option<PathBuf> {
+    let want = key(name.rsplit(['/', '\\']).next().unwrap_or(name).trim());
+    let c: Vec<PathBuf> = idx.get(&want)?.iter().filter(|p| p.is_file()).cloned().collect();
+    pick_nearest(&c, from)
+}
+
+/// 빠른 방법 → 볼트 전체 순으로 찾기 (테스트용 동기 버전)
+#[cfg(test)]
+pub fn resolve_any(vault: Option<&Vault>, name: &str, from: Option<&Path>) -> Option<PathBuf> {
+    resolve_quick(vault, name, from).or_else(|| lookup(&index_names(&search_root(vault, from)?), name, from))
 }
 
 fn pick_nearest(cands: &[PathBuf], from: Option<&Path>) -> Option<PathBuf> {
