@@ -73,7 +73,6 @@ pub struct App {
     content_h: f32,
     doc_end: f32,
     logo: Option<egui::TextureHandle>,
-    fullscreen: bool,
     #[cfg(windows)]
     snap: crate::winsnap::Snap,
     /// 열린 탭 (파일 경로)과 현재 탭
@@ -283,7 +282,6 @@ impl App {
                 let ci = egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], &i);
                 ctx.load_texture("logo", ci, egui::TextureOptions::LINEAR)
             }),
-            fullscreen: false,
             #[cfg(windows)]
             snap: {
                 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -322,7 +320,7 @@ impl App {
             Some(p) => app.open_file(ctx, &p, None),
             None => {
                 if let Some(v) = app.saved.vault.clone().map(PathBuf::from).filter(|p| p.is_dir()) {
-                    app.open_vault(ctx, &v);
+                    app.open_dir(ctx, &v);
                 }
                 // 지난번에 열려 있던 탭 복원 (없는 파일은 뺌)
                 let tabs: Vec<PathBuf> = app.saved.tabs.iter().map(PathBuf::from).filter(|p| p.is_file()).collect();
@@ -380,6 +378,12 @@ impl App {
     }
 
     pub fn open_vault(&mut self, ctx: &egui::Context, dir: &Path) {
+        self.saved.vault_manual = true;
+        self.open_dir(ctx, dir);
+    }
+
+    /// 트리 폴더 열기 (직접 골랐는지 표시는 건드리지 않음)
+    fn open_dir(&mut self, ctx: &egui::Context, dir: &Path) {
         let dir = clean(dir);
         self.vault = Some(Vault::scan(&dir));
         self.saved.vault = Some(dir.to_string_lossy().into_owned());
@@ -414,16 +418,23 @@ impl App {
             }
         };
         self.remember_current();
-        // 열린 폴더 밖의 파일이면, 그 파일이 있는 폴더를 트리로 사용
+        // 열린 폴더 밖의 파일이면 트리 폴더를 새로 잡음: 직접 고른 폴더 → 옵시디언 볼트 최상위 → 파일이 있는 폴더 순.
+        // 자동으로 잡은 폴더가 볼트의 하위 폴더였다면 볼트 최상위로 넓혀서 전체 하위 폴더가 보이게 함
         let inside = self.vault.as_ref().is_some_and(|v| path.starts_with(&v.root));
-        if !inside {
+        let top = vault::obsidian_root(&path);
+        let widen = inside
+            && !self.saved.vault_manual
+            && top.as_ref().is_some_and(|t| self.vault.as_ref().is_some_and(|v| v.root != *t && v.root.starts_with(t)));
+        if !inside || widen {
             if let Some(parent) = path.parent() {
-                let saved_v = self.saved.vault.clone().map(PathBuf::from);
+                let saved_v = self.saved.vault.clone().map(PathBuf::from).filter(|_| self.saved.vault_manual);
                 match saved_v.filter(|v| path.starts_with(v) && v.is_dir()) {
                     Some(v) => self.vault = Some(Vault::scan(&v)),
                     None => {
-                        self.vault = Some(Vault::scan(parent));
-                        self.saved.vault = Some(parent.to_string_lossy().into_owned());
+                        let dir = top.unwrap_or_else(|| parent.to_path_buf());
+                        self.vault = Some(Vault::scan(&dir));
+                        self.saved.vault = Some(dir.to_string_lossy().into_owned());
+                        self.saved.vault_manual = false;
                     }
                 }
             }
@@ -1156,7 +1167,7 @@ impl App {
             let v = i.viewport();
             (v.inner_rect, v.outer_rect, v.maximized.unwrap_or(false), v.minimized.unwrap_or(false))
         });
-        if !minimized && !self.fullscreen {
+        if !minimized {
             if maxed != self.saved.maximized {
                 self.saved.maximized = maxed;
                 self.mark_dirty();
@@ -1203,7 +1214,7 @@ impl App {
             }
         }
         let typing = ctx.memory(|m| m.focused().is_some());
-        let (tb, tl, f11) = ctx.input_mut(|i| (i.consume_key(Modifiers::COMMAND, Key::B), i.consume_key(Modifiers::COMMAND, Key::L), i.consume_key(Modifiers::NONE, Key::F11)));
+        let (tb, tl) = ctx.input_mut(|i| (i.consume_key(Modifiers::COMMAND, Key::B), i.consume_key(Modifiers::COMMAND, Key::L)));
         if tb {
             if self.saved.tree_auto { self.peek_tree.open ^= true; self.peek_tree.leave = None; self.peek_tree.sticky = self.peek_tree.open; } else { self.saved.show_tree ^= true; }
             self.mark_dirty();
@@ -1211,9 +1222,6 @@ impl App {
         if tl {
             if self.saved.outline_auto { self.peek_outline.open ^= true; self.peek_outline.leave = None; self.peek_outline.sticky = self.peek_outline.open; } else { self.saved.show_outline ^= true; }
             self.mark_dirty();
-        }
-        if f11 {
-            self.toggle_fullscreen(ctx);
         }
         // 탭: Ctrl+W 닫기, Ctrl+Tab / Ctrl+Shift+Tab 다음·이전, Ctrl+1~9 바로 가기
         // 폴더 전체 검색: Ctrl+Shift+F
@@ -1283,8 +1291,6 @@ impl App {
         if esc && self.search.open {
             self.search.open = false;
             self.refresh_search(false);
-        } else if esc && self.fullscreen {
-            self.toggle_fullscreen(ctx);
         }
         if zin {
             self.set_zoom(self.saved.zoom + 0.1);
@@ -1457,9 +1463,6 @@ impl App {
                     let tip = format!("{} 테마로 전환", style::palette(next).name);
                     if Self::icon_btn(ui, if dark { "☀" } else { "🌙" }, false, &tip).clicked() {
                         self.set_theme(ctx, next);
-                    }
-                    if Self::icon_btn(ui, "⛶", self.fullscreen, "전체 화면 (F11)").clicked() {
-                        self.toggle_fullscreen(ctx);
                     }
                     if self.file.is_some() && Self::icon_btn(ui, "✏", self.edit_mode, if self.edit_mode { "편집 모드 끄기 (Ctrl+E)" } else { "편집 모드 켜기 (Ctrl+E) — 이 자리에서 원문을 고칩니다" }).clicked() {
                         self.toggle_edit();
@@ -1672,11 +1675,6 @@ impl App {
         })
         .response
         .on_hover_text("설정");
-    }
-
-    fn toggle_fullscreen(&mut self, ctx: &egui::Context) {
-        self.fullscreen ^= true;
-        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
     }
 
     /// 탭 막대 (Fluent 스타일: 선택 탭은 본문 색으로 이어지고 아래에 노란 막대)
@@ -2396,7 +2394,7 @@ impl eframe::App for App {
     /// Windows 는 egui 가 알려 주는 논리 좌표 대신 실제 창 위치(GetWindowRect)를 직접 읽음
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         #[cfg(windows)]
-        if !self.fullscreen {
+        {
             let h = self.snap.hwnd();
             if crate::winsnap::is_maximized(h) {
                 self.saved.maximized = true;

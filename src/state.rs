@@ -18,6 +18,8 @@ pub struct Saved {
     pub files: HashMap<String, FileState>,
     pub recent: Vec<String>,
     pub vault: Option<String>,
+    /// 사용자가 직접 고른 폴더인지 (아니면 파일을 열 때 자동으로 잡은 폴더 → 옵시디언 볼트 최상위로 넓힘)
+    pub vault_manual: bool,
     pub last_file: Option<String>,
     pub dark: bool,
     pub zoom: f32,
@@ -76,6 +78,7 @@ impl Default for Saved {
             files: HashMap::new(),
             recent: vec![],
             vault: None,
+            vault_manual: false,
             last_file: None,
             dark: true,
             zoom: 1.0,
