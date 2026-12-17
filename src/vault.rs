@@ -37,7 +37,7 @@ pub fn is_md(p: &Path) -> bool {
     )
 }
 
-const MAX_ENTRIES: usize = 30_000;
+const MAX_ENTRIES: usize = 200_000;
 
 impl Vault {
     pub fn scan(root: &Path) -> Vault {
@@ -186,10 +186,9 @@ fn scan_dir(dir: &Path, idx: &mut Index, depth: usize, count: &mut usize) -> Opt
         let path = e.path();
         let Ok(ft) = e.file_type() else { continue };
         if ft.is_dir() {
+            // 옵시디언처럼 md 파일이 없는 폴더(첨부 폴더·빈 폴더)도 트리에 보여 줌
             if let Some(n) = scan_dir(&path, idx, depth + 1, count) {
-                if !n.children.is_empty() {
-                    dirs.push(n);
-                }
+                dirs.push(n);
             }
         } else {
             idx.files.entry(key(&name)).or_default().push(path.clone());
@@ -241,5 +240,22 @@ mod tests {
         assert_eq!(v.resolve_note("08_이월항목_상세/고객대응/NABTESCO_건", from).as_deref(), Some(note.as_path()));
         assert!(resolve_any(Some(&v), "보고서.xlsx", from).is_some());
         assert!(resolve_any(Some(&v), "없는파일.pptx", from).is_none());
+    }
+
+    /// 메인 폴더 아래 하위 폴더는 md 파일이 없어도 트리에 보여야 함 (옵시디언처럼)
+    #[test]
+    fn shows_all_subfolders() {
+        let root = std::env::temp_dir().join("mdv-tree-test");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("a/b/c")).unwrap();
+        std::fs::create_dir_all(root.join("첨부")).unwrap();
+        std::fs::create_dir_all(root.join(".obsidian")).unwrap();
+        std::fs::write(root.join("첨부/x.png"), b"").unwrap();
+        std::fs::write(root.join("a/b/c/note.md"), "# n").unwrap();
+        let v = Vault::scan(&root);
+        let names: Vec<_> = v.tree.children.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(names, ["a", "첨부"]);
+        assert_eq!(obsidian_root(&root.join("a/b/c/note.md")), Some(root.clone()));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
