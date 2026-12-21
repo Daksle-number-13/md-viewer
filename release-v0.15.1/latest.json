@@ -1,0 +1,6 @@
+{
+ "version": "0.15.1",
+ "url": "DAKSLE-MD-Reader-Setup-0.15.1.exe",
+ "sha256": "eb78531c28cc8dc4c011056e435fd4bf82817bbfe796d1280eb7c5e8cd9566aa",
+ "notes": "- 모니터가 꺼졌다 켜질 때 창이 제목 표시줄만 남게 작아지던 문제 수정: 원래 위치·크기(최대화 포함)로 자동 복원"
+}
