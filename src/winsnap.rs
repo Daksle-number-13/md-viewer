@@ -218,3 +218,149 @@ pub fn restore_rect(hwnd: isize, s: [i32; 4]) {
         unsafe { SetWindowPos(h, std::ptr::null_mut(), r.left, r.top, w, hgt, SWP_NOZORDER | SWP_NOACTIVATE) };
     }
 }
+
+// ───────────── 모니터 꺼짐·다시 켜짐 대응 ─────────────
+//
+// 창이 떠 있는 모니터가 꺼지면(절전·케이블 분리) Windows 가 창을 다른 곳으로 옮기거나, 다시 켜질 때
+// 창을 제목 표시줄만 남은 아주 작은 크기로 만들어 버리는 경우가 있다(테두리 없는 창에서 특히).
+// 모니터 구성(개수·전체 화면 범위)별로 마지막 정상 위치를 기억해 두었다가, 구성이 바뀌고 잠잠해지면
+//   - 같은 구성의 기억이 있으면 그 위치(+최대화)로 되돌리고
+//   - 기억이 없더라도 창이 비정상적으로 작아졌으면 마지막 정상 위치로 되돌린다.
+
+/// 이보다 작으면(실제 픽셀) 비정상 크기로 봄. 최소 크기(480×320, 배율 100%)보다 작게 잡음
+const TINY_W: i32 = 400;
+const TINY_H: i32 = 240;
+/// 모니터 구성이 바뀐 뒤 Windows 가 창을 다 옮길 때까지 기다리는 시간
+const SETTLE: Duration = Duration::from_millis(1500);
+
+type Sig = [i32; 5];
+
+#[derive(Default)]
+pub struct DisplayGuard {
+    sig: Option<Sig>,
+    /// 모니터 구성별 마지막 정상 위치와 최대화 여부
+    known: Vec<(Sig, [i32; 4], bool)>,
+    /// 구성이 바뀐 시각 (잠잠해질 때까지 위치 기억을 멈춤)
+    changed_at: Option<Instant>,
+    /// 구성과 관계없는 마지막 정상 위치
+    last_good: Option<[i32; 4]>,
+    /// 마지막으로 되돌린 시각 (Windows 가 계속 되돌려도 무한 반복하지 않게)
+    last_fix: Option<Instant>,
+}
+
+fn display_sig() -> Sig {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CMONITORS, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN};
+    unsafe { [GetSystemMetrics(SM_CMONITORS), GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN), GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN)] }
+}
+
+impl DisplayGuard {
+    pub fn new(start: Option<[i32; 4]>) -> Self {
+        DisplayGuard { last_good: start, ..Default::default() }
+    }
+
+    /// 모니터 구성이 바뀐 직후라 창 위치를 저장하면 안 되는 상태
+    pub fn settling(&self) -> bool {
+        self.changed_at.is_some()
+    }
+
+    /// 매 프레임 호출 (창 이동·크기 변경·배율 변경 때마다 프레임이 그려지므로 그때 확인됨)
+    pub fn tick(&mut self, hwnd: isize, ctx: &egui::Context) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::IsIconic;
+        if hwnd == 0 {
+            return;
+        }
+        let h = hwnd as HWND;
+        let sig = display_sig();
+        if self.sig != Some(sig) {
+            let first = self.sig.is_none();
+            self.sig = Some(sig);
+            if !first {
+                self.changed_at = Some(Instant::now());
+            }
+        }
+        if unsafe { IsIconic(h) } != 0 {
+            return;
+        }
+        if let Some(at) = self.changed_at {
+            if at.elapsed() < SETTLE {
+                ctx.request_repaint_after(SETTLE - at.elapsed() + Duration::from_millis(50));
+                return;
+            }
+            self.changed_at = None;
+            self.fix(h, sig);
+            return;
+        }
+        // 평소: 정상 크기면 기억, 비정상으로 작아졌으면 (구성 변화를 못 보고 놓친 경우) 바로 되돌림
+        let zoomed = unsafe { IsZoomed(h) } != 0;
+        let mut r: RECT = unsafe { std::mem::zeroed() };
+        if unsafe { GetWindowRect(h, &mut r) } == 0 {
+            return;
+        }
+        let (w, hg) = (r.right - r.left, r.bottom - r.top);
+        if !zoomed && (w < TINY_W || hg < TINY_H) {
+            self.fix(h, sig);
+            return;
+        }
+        let normal = if zoomed { self.known.iter().find(|k| k.0 == sig).map(|k| k.1).or(self.last_good) } else { Some([r.left, r.top, r.right, r.bottom]) };
+        let Some(normal) = normal else { return };
+        if !zoomed {
+            self.last_good = Some(normal);
+        }
+        match self.known.iter_mut().find(|k| k.0 == sig) {
+            Some(k) => {
+                k.1 = normal;
+                k.2 = zoomed;
+            }
+            None => {
+                if self.known.len() >= 8 {
+                    self.known.remove(0);
+                }
+                self.known.push((sig, normal, zoomed));
+            }
+        }
+    }
+
+    fn fix(&mut self, h: HWND, sig: Sig) {
+        if self.last_fix.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
+            return;
+        }
+        let zoomed = unsafe { IsZoomed(h) } != 0;
+        let mut r: RECT = unsafe { std::mem::zeroed() };
+        unsafe { GetWindowRect(h, &mut r) };
+        let tiny = !zoomed && (r.right - r.left < TINY_W || r.bottom - r.top < TINY_H);
+        let (target, max) = match self.known.iter().find(|k| k.0 == sig) {
+            Some(k) => (Some(k.1), k.2),
+            None if tiny => (self.last_good, false),
+            None => return,
+        };
+        let cur = [r.left, r.top, r.right, r.bottom];
+        if !tiny && zoomed == max && (max || Some(cur) == target) {
+            return; // 이미 제자리
+        }
+        self.last_fix = Some(Instant::now());
+        unsafe {
+            if zoomed {
+                ShowWindow(h, SW_RESTORE);
+            }
+        }
+        match target {
+            Some(t) => restore_rect(h as isize, t),
+            None => {
+                // 기억이 전혀 없으면 기본 크기로 현재 모니터 가운데
+                let mon = unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) };
+                let mut mi: MONITORINFO = unsafe { std::mem::zeroed() };
+                mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+                if unsafe { GetMonitorInfoW(mon, &mut mi) } != 0 {
+                    let wa = mi.rcWork;
+                    let (w, hg) = ((wa.right - wa.left) * 2 / 3, (wa.bottom - wa.top) * 3 / 4);
+                    let l = wa.left + (wa.right - wa.left - w) / 2;
+                    let t = wa.top + (wa.bottom - wa.top - hg) / 2;
+                    restore_rect(h as isize, [l, t, l + w, t + hg]);
+                }
+            }
+        }
+        if max {
+            unsafe { ShowWindow(h, SW_MAXIMIZE) };
+        }
+    }
+}
