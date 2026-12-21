@@ -75,6 +75,8 @@ pub struct App {
     logo: Option<egui::TextureHandle>,
     #[cfg(windows)]
     snap: crate::winsnap::Snap,
+    #[cfg(windows)]
+    display: crate::winsnap::DisplayGuard,
     /// 열린 탭 (파일 경로)과 현재 탭
     tabs: Vec<PathBuf>,
     tab: usize,
@@ -243,6 +245,8 @@ fn read_text(p: &Path) -> std::io::Result<String> {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, saved: Saved, fonts_ok: bool, arg: Option<PathBuf>) -> Self {
+        #[cfg(windows)]
+        let saved_rect = saved.win_rect;
         let ctx = &cc.egui_ctx;
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let theme = Self::make_theme(&saved, saved.theme);
@@ -291,6 +295,8 @@ impl App {
                 });
                 crate::winsnap::Snap::new(h.unwrap_or(0))
             },
+            #[cfg(windows)]
+            display: crate::winsnap::DisplayGuard::new(saved_rect),
             tabs: vec![],
             tab: 0,
             want_new_tab: false,
@@ -1173,14 +1179,14 @@ impl App {
                 self.mark_dirty();
             }
             #[cfg(windows)]
-            if let Some(r) = crate::winsnap::window_rect(self.snap.hwnd()) {
+            if let Some(r) = crate::winsnap::window_rect(self.snap.hwnd()).filter(|_| !self.display.settling()) {
                 if self.saved.win_rect != Some(r) {
                     self.saved.win_rect = Some(r);
                     self.mark_dirty();
                 }
             }
             if !maxed {
-                if let Some(r) = inner {
+                if let Some(r) = inner.filter(|r| r.width() >= 480.0 && r.height() >= 320.0) {
                     let s = [r.width().round(), r.height().round()];
                     if self.saved.window != Some(s) {
                         self.saved.window = Some(s);
@@ -2436,6 +2442,8 @@ impl App {
         self.handle_events(ctx);
         #[cfg(windows)]
         self.snap.tick(ctx);
+        #[cfg(windows)]
+        self.display.tick(self.snap.hwnd(), ctx);
         self.shortcuts(ctx);
         self.top_bar(ctx);
         self.tab_bar(ctx);
